@@ -55,11 +55,23 @@ import {
   type OfflineSaleOutboxEntry,
 } from '@/lib/cache/offline-db';
 import {
+  checkServerHealthNative,
   isTauriDesktop,
+  listenTauriEvent,
   offlineCheckoutCash,
+  offlineStageCartHandoff,
   offlineSyncExchangeGrant,
   offlineSyncNow,
+  openOfflinePos,
+  type OfflineCartHandoffPayload,
+  type ServerHealthEventPayload,
 } from '@/lib/desktop/tauri-bridge';
+import {
+  ServerReachabilityTracker,
+  WEB_HEALTH_POLL_INTERVAL_MS,
+  isTransportFailureError,
+  probeServerHealth,
+} from '@/lib/network/server-reachability';
 import { buildPosStorageKey } from '@/lib/pos/storage-keys';
 import {
   holdCart,
@@ -157,7 +169,12 @@ export default function PosDashboard() {
   const [adminInitialTab, setAdminInitialTab] = useState<'products' | 'settings' | 'procurement'>('products');
   const [hasCatalogProducts, setHasCatalogProducts] = useState(true);
   const [refreshingKasir, setRefreshingKasir] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+  const [desktopRuntime, setDesktopRuntime] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(false);
+  const [serverUnreachable, setServerUnreachable] = useState(false);
+  const isOffline = browserOffline || serverUnreachable;
+  const reachabilityRef = useRef(new ServerReachabilityTracker());
+  const discountRef = useRef<number>(0);
   const [offlineOutbox, setOfflineOutbox] = useState<OfflineSaleOutboxEntry[]>([]);
   const [syncingOutbox, setSyncingOutbox] = useState(false);
   const [showOutboxModal, setShowOutboxModal] = useState(false);
@@ -823,6 +840,84 @@ export default function PosDashboard() {
     );
   }, [heldCarts, userId, tenantId, outletId, showToast]);
 
+  useEffect(() => {
+    discountRef.current = discount;
+  }, [discount]);
+
+  useDeferredEffect(() => {
+    setDesktopRuntime(isTauriDesktop());
+  }, []);
+
+  const buildCartHandoffPayload = useCallback(
+    (items: CartItem[], activeDiscount: number): OfflineCartHandoffPayload => ({
+      scope_key: buildOfflineScopeKey(tenantIdRef.current, outletIdRef.current),
+      discount: Math.max(0, Number(activeDiscount) || 0),
+      items: items.slice(0, 200).map(item => ({
+        id: item.id,
+        is_manual: item.id.startsWith('custom-'),
+        barcode: item.barcode || '',
+        name: item.name,
+        qty: Math.max(1, Math.floor(Number(item.qty) || 1)),
+        price: Number(item.price) || 0,
+        subtotal: Number(item.subtotal) || 0,
+        base_price: typeof item.basePrice === 'number' ? item.basePrice : null,
+        max_stock: typeof item.maxStock === 'number' ? Math.max(0, Math.floor(item.maxStock)) : null,
+      })),
+    }),
+    []
+  );
+
+  const stageCartToDesktop = useCallback(
+    (items: CartItem[], activeDiscount: number, checkoutBusyFlag?: boolean) => {
+      if (!isTauriDesktop()) return Promise.resolve();
+      return offlineStageCartHandoff(
+        buildCartHandoffPayload(items, activeDiscount),
+        checkoutBusyFlag
+      ).catch(() => {});
+    },
+    [buildCartHandoffPayload]
+  );
+
+  const handleSwitchToOfflinePos = useCallback(async () => {
+    if (!isTauriDesktop()) return;
+    await stageCartToDesktop(cartRef.current, discountRef.current, false);
+    try {
+      await openOfflinePos('manual');
+    } catch (err) {
+      showToast(
+        `Gagal membuka Mode Offline: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    }
+  }, [stageCartToDesktop, showToast]);
+
+  const reportTransportFailure = useCallback((err: unknown) => {
+    if (!isTransportFailureError(err)) return;
+    const step = reachabilityRef.current.recordFailure(true);
+    if (step.changed || step.offline) {
+      setServerUnreachable(true);
+    }
+    if (isTauriDesktop() && typeof window !== 'undefined') {
+      void checkServerHealthNative(window.location.origin)
+        .then(res => {
+          if (res.ok) {
+            reachabilityRef.current.recordSuccess(true);
+            setServerUnreachable(false);
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  // Write-through debounced cart mirror into Tauri host memory for cross-origin failover
+  useEffect(() => {
+    if (!desktopRuntime) return;
+    const timer = setTimeout(() => {
+      void stageCartToDesktop(cart, discount);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [desktopRuntime, cart, discount, tenantId, outletId, stageCartToDesktop]);
+
   // ── Soft data refresh for Kasir header button (preserves active UI state) ───
   const handleSoftRefreshKasir = useCallback(async () => {
     if (refreshingKasir) return;
@@ -834,12 +929,13 @@ export default function PosDashboard() {
         activeSession ? fetchCashStatus() : Promise.resolve(),
       ]);
       showToast('Data katalog, stok, dan diskon kasir diperbarui.', 'success');
-    } catch {
+    } catch (err) {
+      reportTransportFailure(err);
       showToast('Gagal menyinkronkan data kasir. Periksa koneksi.', 'error');
     } finally {
       setRefreshingKasir(false);
     }
-  }, [refreshingKasir, syncCartStockFromCatalog, fetchActiveDiscounts, activeSession, fetchCashStatus, showToast]);
+  }, [refreshingKasir, syncCartStockFromCatalog, fetchActiveDiscounts, activeSession, fetchCashStatus, showToast, reportTransportFailure]);
 
   const handleSoftRefreshAdmin = useCallback(() => {
     setAdminRefreshSignal(prev => prev + 1);
@@ -950,7 +1046,7 @@ export default function PosDashboard() {
       return true;
     };
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (isOffline) {
       if (!applyLocalProduct(getProductByBarcodeLocal(barcode))) {
         showToast(`Mode offline: barcode "${barcode}" tidak ditemukan di katalog lokal.`, 'warning');
       }
@@ -986,32 +1082,36 @@ export default function PosDashboard() {
           'warning'
         );
       }
-    } catch {
+    } catch (err) {
+      reportTransportFailure(err);
       if (applyLocalProduct(getProductByBarcodeLocal(barcode))) {
         showToast('Offline: produk diambil dari katalog lokal perangkat.', 'info');
       } else {
         showToast('Koneksi bermasalah dan produk tidak ada di katalog lokal.', 'error');
       }
     }
-  }, [applyCart, showToast]);
+  }, [applyCart, isOffline, reportTransportFailure, showToast]);
 
   // ── Catalog selection with explicit quantity (from Kasir Tambah Barang modal) ─
   const handleAddCatalogItemWithQty = useCallback(async (barcode: string, qty: number) => {
     const safeQty = Math.max(1, Math.floor(qty));
-    try {
-      const res = await fetch(`/api/products/lookup?barcode=${encodeURIComponent(barcode)}`);
-      if (res.status === 404) {
-        setQuickAddBarcode(barcode);
-        return;
-      }
-      if (!res.ok) {
-        showToast('Gagal membaca produk dari katalog. Coba lagi.', 'error');
-        return;
-      }
-      const { data } = await res.json();
+    const applyWithData = (data: {
+      id: string;
+      barcode: string;
+      name: string;
+      price?: string | number;
+      sell_price?: string | number;
+      stock?: string | number;
+      stock_qty?: string | number;
+      auto_convert_stock?: number;
+      effective_stock?: number;
+    }) => {
       const existingBefore = cartRef.current.find(i => i.id === data.id);
       const targetQty = (existingBefore?.qty ?? 0) + safeQty;
-      const firstStep = addScannedProductToCart(cartRef.current, data);
+      const firstStep = addScannedProductToCart(cartRef.current, {
+        ...data,
+        price: data.price ?? data.sell_price ?? 0,
+      });
 
       if (firstStep.status === 'out_of_stock') {
         if (firstStep.cart !== cartRef.current) applyCart(firstStep.cart);
@@ -1037,10 +1137,47 @@ export default function PosDashboard() {
       }
 
       applyCart(firstStep.cart);
-    } catch {
-      showToast('Koneksi bermasalah. Periksa server.', 'error');
+    };
+
+    const tryLocalFallback = (): boolean => {
+      const localProd = getProductByBarcodeLocal(barcode);
+      if (!localProd) return false;
+      if (Number(localProd.sell_price) <= 0) {
+        showToast(`Harga jual "${localProd.name}" belum diatur oleh Pemilik.`, 'warning');
+        return true;
+      }
+      applyWithData(localProd);
+      return true;
+    };
+
+    if (isOffline) {
+      if (!tryLocalFallback()) {
+        showToast(`Mode offline: barcode "${barcode}" tidak ditemukan di katalog lokal.`, 'warning');
+      }
+      return;
     }
-  }, [applyCart, showToast]);
+
+    try {
+      const res = await fetch(`/api/products/lookup?barcode=${encodeURIComponent(barcode)}`);
+      if (res.status === 404) {
+        setQuickAddBarcode(barcode);
+        return;
+      }
+      if (!res.ok) {
+        showToast('Gagal membaca produk dari katalog. Coba lagi.', 'error');
+        return;
+      }
+      const { data } = await res.json();
+      applyWithData(data);
+    } catch (err) {
+      reportTransportFailure(err);
+      if (tryLocalFallback()) {
+        showToast('Offline: produk diambil dari katalog lokal perangkat.', 'info');
+      } else {
+        showToast('Koneksi bermasalah dan produk tidak ada di katalog lokal.', 'error');
+      }
+    }
+  }, [applyCart, isOffline, reportTransportFailure, showToast]);
 
   // ── Quick Add Product → inject into cart after save ────────────────────────
   const handleQuickAddSaved = useCallback((product: { id: string; barcode: string; name: string; price: number; stock: number }) => {
@@ -1295,20 +1432,78 @@ export default function PosDashboard() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const initTimer = setTimeout(() => setIsOffline(!navigator.onLine), 0);
-    const onOnline = () => {
-      setIsOffline(false);
-      void syncOfflineOutbox();
+    const initTimer = setTimeout(() => setBrowserOffline(!navigator.onLine), 0);
+
+    const runWebProbe = async () => {
+      if (isTauriDesktop() || !navigator.onLine) return;
+      const res = await probeServerHealth();
+      const step = res.ok
+        ? reachabilityRef.current.recordSuccess()
+        : reachabilityRef.current.recordFailure();
+      setServerUnreachable(step.offline);
+      if (step.changed && !step.offline) {
+        void syncOfflineOutbox();
+      }
     };
-    const onOffline = () => setIsOffline(true);
+
+    const onOnline = () => {
+      setBrowserOffline(false);
+      void runWebProbe();
+      if (!reachabilityRef.current.isOffline()) {
+        void syncOfflineOutbox();
+      }
+    };
+    const onOffline = () => setBrowserOffline(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runWebProbe();
+      }
+    };
+
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let unlistenHealth: (() => void) | null = null;
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    if (isTauriDesktop()) {
+      void listenTauriEvent<ServerHealthEventPayload>('fahinex://server-health', payload => {
+        if (!payload) return;
+        if (!payload.reachable) {
+          reachabilityRef.current.recordFailure(true);
+          setServerUnreachable(true);
+          if (payload.switching_to_offline) {
+            void stageCartToDesktop(cartRef.current, discountRef.current, false);
+          }
+        } else {
+          reachabilityRef.current.recordSuccess(true);
+          setServerUnreachable(false);
+          void syncOfflineOutbox();
+        }
+      }).then(fn => {
+        if (cancelled) fn();
+        else unlistenHealth = fn;
+      });
+    } else {
+      pollTimer = setInterval(() => {
+        if (document.visibilityState === 'visible' && navigator.onLine) {
+          void runWebProbe();
+        }
+      }, WEB_HEALTH_POLL_INTERVAL_MS);
+    }
+
     return () => {
+      cancelled = true;
       clearTimeout(initTimer);
+      if (pollTimer) clearInterval(pollTimer);
+      if (unlistenHealth) unlistenHealth();
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [syncOfflineOutbox]);
+  }, [syncOfflineOutbox, stageCartToDesktop]);
 
   useDeferredEffect(() => {
     if (!tenantId && !outletId) return;
@@ -1327,12 +1522,13 @@ export default function PosDashboard() {
     splitQris?: number
   ) => {
     if (cart.length === 0 || paying || checkoutBusy.current || pendingQrisSale) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false && method !== 'CASH') {
-      showToast('Mode offline hanya mendukung pembayaran Tunai. Hubungkan internet untuk QRIS, Transfer, atau Gabungan.', 'warning');
+    if (isOffline && method !== 'CASH') {
+      showToast('Mode offline hanya mendukung pembayaran Tunai. Hubungkan server untuk QRIS, Transfer, atau Gabungan.', 'warning');
       return;
     }
     checkoutBusy.current = true;
     setPaying(true);
+    void stageCartToDesktop(cartRef.current, discountRef.current, true);
     try {
       const total       = cart.reduce((s, i) => s + i.subtotal, 0);
       const netBeforeReward = Math.max(0, total - discount);
@@ -1526,7 +1722,7 @@ export default function PosDashboard() {
         );
       };
 
-      if (typeof navigator !== 'undefined' && navigator.onLine === false && method === 'CASH') {
+      if (isOffline && method === 'CASH') {
         await enqueueOfflineCashSale();
         return;
       }
@@ -1539,6 +1735,7 @@ export default function PosDashboard() {
           body:    JSON.stringify(payload),
         });
       } catch (networkErr) {
+        reportTransportFailure(networkErr);
         if (method === 'CASH' && isNetworkCheckoutError(networkErr)) {
           await enqueueOfflineCashSale();
           return;
@@ -1627,13 +1824,15 @@ export default function PosDashboard() {
         }
       });
       fetchCashStatus();
-    } catch {
+    } catch (err) {
+      reportTransportFailure(err);
       showToast('Koneksi bermasalah. Periksa server.', 'error');
     } finally {
       checkoutBusy.current = false;
       setPaying(false);
+      void stageCartToDesktop(cartRef.current, discountRef.current, false);
     }
-  }, [cart, paying, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox]);
+  }, [cart, paying, isOffline, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, stageCartToDesktop]);
 
   const handleReprint = useCallback(() => {
     if (lastReceiptRef.current) {
@@ -1846,6 +2045,8 @@ export default function PosDashboard() {
             : undefined
       }
       refreshingData={refreshingKasir}
+      onOpenOfflinePos={desktopRuntime ? () => void handleSwitchToOfflinePos() : undefined}
+      isServerOffline={serverUnreachable}
       outlets={outlets}
       activeOutletId={outletId}
       switchingOutlet={switchingOutlet}
@@ -1872,7 +2073,7 @@ export default function PosDashboard() {
           />
         )}
 
-        {mode === 'warung' && (isOffline || offlineOutbox.length > 0) && (
+        {(isOffline || (mode === 'warung' && offlineOutbox.length > 0)) && (
           <div
             id="offline-outbox-banner"
             role="status"
@@ -1886,14 +2087,27 @@ export default function PosDashboard() {
               <CloudOff size={15} className="shrink-0" aria-hidden="true" />
               <span className="font-medium leading-snug">
                 {isOffline
-                  ? `Mode offline aktif.${offlineOutbox.length > 0 ? ` ${offlineOutbox.length} transaksi tunai menunggu sinkronisasi.` : ' Transaksi Tunai akan disimpan lokal.'}`
+                  ? serverUnreachable && desktopRuntime
+                    ? 'Server tidak terjangkau — otomatis pindah ke Kasir Offline atau klik tombol untuk pindah sekarang.'
+                    : `Mode offline aktif.${offlineOutbox.length > 0 ? ` ${offlineOutbox.length} transaksi tunai menunggu sinkronisasi.` : ' Transaksi Tunai akan disimpan lokal.'}`
                   : offlineOutbox.some(e => e.status === 'conflict')
                   ? `${offlineOutbox.filter(e => e.status === 'conflict').length} transaksi offline perlu penyelesaian konflik.`
                   : `${offlineOutbox.length} transaksi offline menunggu sinkronisasi ke server.`}
               </span>
             </div>
-            {offlineOutbox.length > 0 && (
+            {(offlineOutbox.length > 0 || (isOffline && desktopRuntime)) && (
               <div className="flex items-center gap-1.5 shrink-0">
+                {isOffline && desktopRuntime && (
+                  <button
+                    id="btn-banner-open-offline-pos"
+                    type="button"
+                    onClick={() => void handleSwitchToOfflinePos()}
+                    className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <CloudOff size={12} aria-hidden="true" />
+                    <span>Buka Mode Offline</span>
+                  </button>
+                )}
                 {!isOffline && offlineOutbox.some(e => e.status === 'queued') && (
                   <button
                     type="button"
@@ -1905,13 +2119,15 @@ export default function PosDashboard() {
                     <span>Sinkronkan</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setShowOutboxModal(true)}
-                  className="px-2.5 py-1 rounded-lg bg-surface-container-lowest/90 hover:bg-surface-container-lowest text-on-surface border border-outline-variant text-xs font-semibold cursor-pointer"
-                >
-                  Lihat Antrean ({offlineOutbox.length})
-                </button>
+                {offlineOutbox.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOutboxModal(true)}
+                    className="px-2.5 py-1 rounded-lg bg-surface-container-lowest/90 hover:bg-surface-container-lowest text-on-surface border border-outline-variant text-xs font-semibold cursor-pointer"
+                  >
+                    Lihat Antrean ({offlineOutbox.length})
+                  </button>
+                )}
               </div>
             )}
           </div>

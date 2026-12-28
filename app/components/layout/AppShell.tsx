@@ -23,6 +23,7 @@ import {
   Sparkles,
   CheckCheck,
   X,
+  CloudOff,
 } from 'lucide-react';
 import {
   APP_RELEASE_DATE,
@@ -64,6 +65,8 @@ type AppShellProps = {
   onCancel?: () => void;
   onRefreshData?: () => void;
   refreshingData?: boolean;
+  onOpenOfflinePos?: () => void;
+  isServerOffline?: boolean;
   outlets?: OutletSummary[];
   activeOutletId?: string;
   switchingOutlet?: boolean;
@@ -100,6 +103,8 @@ export default function AppShell({
   onCancel,
   onRefreshData,
   refreshingData = false,
+  onOpenOfflinePos,
+  isServerOffline = false,
   outlets = [],
   activeOutletId,
   switchingOutlet = false,
@@ -198,14 +203,14 @@ export default function AppShell({
     wasOnlineRef.current = navigator.onLine;
 
     const handleOnline = () => {
-      if (wasOnlineRef.current === false) {
+      if (wasOnlineRef.current === false && !isServerOffline) {
         showToast('Koneksi jaringan tersambung kembali.', 'success');
       }
       wasOnlineRef.current = true;
     };
 
     const handleOffline = () => {
-      if (wasOnlineRef.current !== false) {
+      if (wasOnlineRef.current !== false && !isServerOffline) {
         showToast('Koneksi terputus. Mode offline aktif — transaksi Tunai tetap dicatat lokal.', 'warning');
       }
       wasOnlineRef.current = false;
@@ -217,7 +222,7 @@ export default function AppShell({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [showToast]);
+  }, [showToast, isServerOffline]);
 
   const fetchOwnerNotifications = useCallback(async () => {
     if (!isManager) return;
@@ -981,6 +986,24 @@ export default function AppShell({
                     <kbd aria-hidden="true" className="px-1.5 py-0.5 text-[0.6875rem] font-mono rounded bg-surface-container-high text-on-surface-variant">
                       Alt+C
                     </kbd>
+                  </button>
+                )}
+
+                {onOpenOfflinePos && (
+                  <button
+                    id="btn-open-offline-pos"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      closeMenus();
+                      onOpenOfflinePos();
+                    }}
+                    className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-left text-sm text-on-surface hover:bg-surface-container-low transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <CloudOff size={15} className="text-on-surface-variant" aria-hidden="true" />
+                      <span>Mode Offline</span>
+                    </span>
                   </button>
                 )}
 

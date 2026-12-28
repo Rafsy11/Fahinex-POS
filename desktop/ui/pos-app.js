@@ -62,6 +62,18 @@
   var dropdownTimer = null;
   var clockTimer = null;
   var serverProbeTimer = null;
+  var startedFromFailover = false;
+  try {
+    var initParams = new URLSearchParams(window.location.search || '');
+    startedFromFailover = initParams.get('from') === 'failover';
+    if (
+      startedFromFailover &&
+      window.history &&
+      typeof window.history.replaceState === 'function'
+    ) {
+      window.history.replaceState(null, '', window.location.pathname || 'pos.html');
+    }
+  } catch (e) {}
 
   var el = {
     storeTitle: document.getElementById('store-title'),
@@ -3007,10 +3019,85 @@
     });
   }
 
+  async function restoreStagedOnlineCart() {
+    var invoke = getInvoke();
+    if (!invoke || state.cart.length > 0) return;
+    try {
+      var handoff = await invoke('offline_take_cart_handoff', { scopeKey: state.scopeKey });
+      if (!handoff || !Array.isArray(handoff.items) || handoff.items.length === 0) return;
+
+      var restored = [];
+      for (var i = 0; i < handoff.items.length; i += 1) {
+        var raw = handoff.items[i];
+        if (!raw || !raw.name) continue;
+        var qty = Math.max(1, Math.floor(Number(raw.qty) || 1));
+        var unitPrice = Math.max(0, Number(raw.price) || 0);
+        var matched = null;
+        if (!raw.is_manual && Array.isArray(state.catalog)) {
+          for (var j = 0; j < state.catalog.length; j += 1) {
+            var prod = state.catalog[j];
+            if (prod && (prod.id === raw.id || (raw.barcode && prod.barcode === raw.barcode))) {
+              matched = prod;
+              break;
+            }
+          }
+        }
+        var maxStock = raw.is_manual
+          ? null
+          : matched
+            ? Math.max(0, Math.floor(Number(matched.effective_stock || 0)))
+            : typeof raw.max_stock === 'number'
+              ? Math.max(0, Math.floor(raw.max_stock))
+              : null;
+        var basePrice = matched
+          ? Number(matched.sell_price || unitPrice)
+          : typeof raw.base_price === 'number'
+            ? raw.base_price
+            : unitPrice;
+        restored.push({
+          id: raw.id || 'custom-' + Date.now() + '-' + i,
+          is_manual: Boolean(raw.is_manual),
+          barcode: raw.barcode || (matched ? matched.barcode : '') || '',
+          name: raw.name,
+          qty: qty,
+          price: unitPrice,
+          subtotal: Math.round(qty * unitPrice * 100) / 100,
+          basePrice: basePrice,
+          pricingTiers: matched && Array.isArray(matched.pricing_tiers) ? matched.pricing_tiers : [],
+          activeDiscount: matched && matched.active_discount ? matched.active_discount : null,
+          maxStock: maxStock,
+        });
+      }
+
+      if (restored.length === 0) return;
+      state.cart = restored;
+      var subtotal = getCartSubtotal();
+      var clampedDiscount = Math.min(
+        computeMaxAllowedDiscount(subtotal),
+        Math.max(0, Number(handoff.discount) || 0)
+      );
+      state.discount = clampedDiscount;
+      if (el.inputDiscount) el.inputDiscount.value = formatMoneyInput(clampedDiscount);
+      state.lastSaleBannerDismissed = true;
+      renderCart();
+      showToast(
+        'Keranjang aktif (' + restored.length + ' item) dipulihkan dari Mode Online.',
+        'info'
+      );
+    } catch (err) {}
+  }
+
   wireEvents();
   startClock();
   renderOnlineProbeButton();
-  void loadBootstrap(null).then(function () {
+  void loadBootstrap(null).then(async function () {
+    await restoreStagedOnlineCart();
+    if (startedFromFailover) {
+      showToast(
+        'Server tidak terjangkau — dialihkan otomatis ke Mode Kasir Offline.',
+        'warning'
+      );
+    }
     focusBarcodeInput();
     startPassiveServerProbe();
   });

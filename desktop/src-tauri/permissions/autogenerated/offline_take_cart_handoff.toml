@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-offline-take-cart-handoff"
+description = "Enables the offline_take_cart_handoff command without any pre-configured scope."
+commands.allow = ["offline_take_cart_handoff"]
+
+[[permission]]
+identifier = "deny-offline-take-cart-handoff"
+description = "Denies the offline_take_cart_handoff command without any pre-configured scope."
+commands.deny = ["offline_take_cart_handoff"]

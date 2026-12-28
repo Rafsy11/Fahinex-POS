@@ -59,6 +59,9 @@ const DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS: &[&str] = &[
     "allow-print-raw-escpos",
     "allow-open-cash-drawer",
     "allow-open-desktop-launcher",
+    "allow-open-offline-pos",
+    "allow-offline-stage-cart-handoff",
+    "allow-offline-take-cart-handoff",
     "allow-outbox-enqueue-sale",
     "allow-outbox-list-sales",
     "allow-outbox-mark-syncing",
@@ -100,7 +103,13 @@ const WINDOW_MIN_HEIGHT: f64 = 640.0;
 const CUSTOMER_DISPLAY_DEFAULT_W: f64 = 800.0;
 const CUSTOMER_DISPLAY_DEFAULT_H: f64 = 600.0;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
+const WATCHDOG_INTERVAL_SECS: u64 = 4;
+const WATCHDOG_HEALTH_TIMEOUT: Duration = Duration::from_millis(2500);
+const WATCHDOG_FAIL_THRESHOLD: u32 = 2;
+const CART_HANDOFF_MAX_ITEMS: usize = 200;
+const CART_HANDOFF_TTL_MS: i64 = 600 * 1000;
 const TRAY_OPEN_ID: &str = "open";
+const TRAY_OFFLINE_ID: &str = "open_offline_pos";
 const TRAY_KIOSK_ID: &str = "toggle_kiosk";
 const TRAY_SETTINGS_ID: &str = "settings";
 const TRAY_QUIT_ID: &str = "quit";
@@ -122,6 +131,156 @@ pub(crate) struct AppState {
     pub(crate) barcode_listener: Mutex<Option<BarcodeListenerHandle>>,
     pub(crate) registered_origins: Mutex<HashSet<String>>,
     pub(crate) app_exiting: AtomicBool,
+    pub(crate) cart_handoff: Mutex<Option<OfflineCartHandoff>>,
+    pub(crate) online_checkout_busy: AtomicBool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineCartHandoffItem {
+    pub id: String,
+    pub is_manual: bool,
+    #[serde(default)]
+    pub barcode: String,
+    pub name: String,
+    pub qty: u32,
+    pub price: f64,
+    pub subtotal: f64,
+    #[serde(default)]
+    pub base_price: Option<f64>,
+    #[serde(default)]
+    pub max_stock: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineCartHandoff {
+    pub scope_key: String,
+    #[serde(default)]
+    pub discount: f64,
+    pub items: Vec<OfflineCartHandoffItem>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ServerHealthEvent {
+    reachable: bool,
+    consecutive_failures: u32,
+    switching_to_offline: bool,
+    status: u16,
+    message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WatchdogDecision {
+    Noop,
+    EmitUnhealthy { consecutive_failures: u32 },
+    EmitRecovered,
+    SwitchToOffline,
+}
+
+fn evaluate_watchdog_step(
+    prev_failures: u32,
+    is_error_page: bool,
+    server_ok: bool,
+    checkout_busy: bool,
+) -> (u32, WatchdogDecision) {
+    if is_error_page {
+        return if checkout_busy {
+            (prev_failures, WatchdogDecision::Noop)
+        } else {
+            (0, WatchdogDecision::SwitchToOffline)
+        };
+    }
+
+    if server_ok {
+        return if prev_failures > 0 {
+            (0, WatchdogDecision::EmitRecovered)
+        } else {
+            (0, WatchdogDecision::Noop)
+        };
+    }
+
+    let next_failures = prev_failures.saturating_add(1);
+    if next_failures >= WATCHDOG_FAIL_THRESHOLD && !checkout_busy {
+        (0, WatchdogDecision::SwitchToOffline)
+    } else {
+        (
+            next_failures,
+            WatchdogDecision::EmitUnhealthy {
+                consecutive_failures: next_failures,
+            },
+        )
+    }
+}
+
+fn is_browser_error_url(url: &Url) -> bool {
+    matches!(url.scheme(), "chrome-error" | "edge-error")
+}
+
+fn take_matching_cart_handoff(
+    slot: &mut Option<OfflineCartHandoff>,
+    scope_key: &str,
+    now_ms: i64,
+) -> Option<OfflineCartHandoff> {
+    let entry = slot.take()?;
+    let age_ms = now_ms.saturating_sub(entry.updated_at_ms);
+    if age_ms > CART_HANDOFF_TTL_MS || entry.items.is_empty() {
+        return None;
+    }
+    let stored_scope = entry.scope_key.trim();
+    let requested_scope = scope_key.trim();
+    let matches = stored_scope.is_empty()
+        || stored_scope == "default"
+        || requested_scope.is_empty()
+        || requested_scope == "default"
+        || stored_scope == requested_scope;
+    if matches {
+        Some(entry)
+    } else {
+        None
+    }
+}
+
+fn probe_server_health_sync(server_url: &str, timeout: Duration) -> ServerHealthResult {
+    let normalized = match config::validate_and_normalize_server_url(server_url) {
+        Ok(u) => u,
+        Err(err) => {
+            return ServerHealthResult {
+                ok: false,
+                status: 0,
+                message: err,
+            };
+        }
+    };
+    let health_url = format!("{normalized}/api/health");
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .timeout(timeout)
+        .build();
+
+    match agent.get(&health_url).call() {
+        Ok(resp) => {
+            let status = resp.status();
+            ServerHealthResult {
+                ok: (200..300).contains(&status),
+                status,
+                message: format!("Server aktif (HTTP {status})."),
+            }
+        }
+        Err(ureq::Error::Status(status, _)) => ServerHealthResult {
+            ok: false,
+            status,
+            message: format!("Server merespons HTTP {status}."),
+        },
+        Err(ureq::Error::Transport(err)) => ServerHealthResult {
+            ok: false,
+            status: 0,
+            message: format!("Tidak dapat terhubung ke server: {err}"),
+        },
+    }
 }
 
 fn dynamic_origin_pattern(server_url: &str) -> Result<Option<String>, String> {
@@ -375,6 +534,145 @@ fn launcher_setup_url() -> Result<Url, String> {
     let raw = "tauri://localhost/index.html?setup=1";
 
     Url::parse(raw).map_err(|err| format!("Gagal menyusun URL launcher desktop: {err}"))
+}
+
+fn offline_pos_url(from_failover: bool) -> Result<Url, String> {
+    #[cfg(target_os = "windows")]
+    let base = "http://tauri.localhost/pos.html";
+
+    #[cfg(not(target_os = "windows"))]
+    let base = "tauri://localhost/pos.html";
+
+    let raw = if from_failover {
+        format!("{base}?from=failover")
+    } else {
+        base.to_string()
+    };
+    Url::parse(&raw).map_err(|err| format!("Gagal menyusun URL kasir offline: {err}"))
+}
+
+fn navigate_window_to_offline_pos(
+    window: &WebviewWindow,
+    from_failover: bool,
+) -> Result<(), String> {
+    let url = offline_pos_url(from_failover)?;
+    window
+        .navigate(url)
+        .map_err(|err| format!("Gagal membuka Mode Kasir Offline: {err}"))
+}
+
+fn spawn_online_server_watchdog(app: AppHandle) {
+    let interval = Duration::from_secs(WATCHDOG_INTERVAL_SECS);
+    let _ = std::thread::Builder::new()
+        .name("fahinex-server-watchdog".to_string())
+        .spawn(move || {
+            let mut consecutive_failures: u32 = 0;
+            loop {
+                std::thread::sleep(interval);
+                let state = app.state::<AppState>();
+                if state.app_exiting.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+                    consecutive_failures = 0;
+                    continue;
+                };
+                let Ok(current_url) = window.url() else {
+                    consecutive_failures = 0;
+                    continue;
+                };
+                if is_local_bundled_origin(&current_url) {
+                    consecutive_failures = 0;
+                    continue;
+                }
+
+                let is_error_page = is_browser_error_url(&current_url);
+                let checkout_busy = state.online_checkout_busy.load(Ordering::SeqCst);
+
+                let health = if is_error_page {
+                    ServerHealthResult {
+                        ok: false,
+                        status: 0,
+                        message: "Halaman error koneksi terdeteksi — mengalihkan ke Mode Offline."
+                            .to_string(),
+                    }
+                } else {
+                    let Some(server_url) = state
+                        .config
+                        .lock()
+                        .ok()
+                        .map(|cfg| cfg.server_url.clone())
+                    else {
+                        continue;
+                    };
+                    probe_server_health_sync(&server_url, WATCHDOG_HEALTH_TIMEOUT)
+                };
+
+                let (next_failures, decision) = evaluate_watchdog_step(
+                    consecutive_failures,
+                    is_error_page,
+                    health.ok,
+                    checkout_busy,
+                );
+                consecutive_failures = next_failures;
+
+                match decision {
+                    WatchdogDecision::Noop => {}
+                    WatchdogDecision::EmitUnhealthy {
+                        consecutive_failures: fail_count,
+                    } => {
+                        let _ = app.emit(
+                            "fahinex://server-health",
+                            ServerHealthEvent {
+                                reachable: false,
+                                consecutive_failures: fail_count,
+                                switching_to_offline: false,
+                                status: health.status,
+                                message: health.message,
+                            },
+                        );
+                    }
+                    WatchdogDecision::EmitRecovered => {
+                        let _ = app.emit(
+                            "fahinex://server-health",
+                            ServerHealthEvent {
+                                reachable: true,
+                                consecutive_failures: 0,
+                                switching_to_offline: false,
+                                status: health.status,
+                                message: health.message,
+                            },
+                        );
+                    }
+                    WatchdogDecision::SwitchToOffline => {
+                        let _ = app.emit(
+                            "fahinex://server-health",
+                            ServerHealthEvent {
+                                reachable: false,
+                                consecutive_failures: WATCHDOG_FAIL_THRESHOLD,
+                                switching_to_offline: true,
+                                status: health.status,
+                                message: health.message.clone(),
+                            },
+                        );
+                        state.logger.warn(
+                            "watchdog",
+                            &format!(
+                                "Server tidak terjangkau (error_page={is_error_page}): {}. Mengalihkan ke Mode Kasir Offline.",
+                                health.message
+                            ),
+                        );
+                        state.online_checkout_busy.store(false, Ordering::SeqCst);
+                        if let Err(err) = navigate_window_to_offline_pos(&window, true) {
+                            state.logger.warn(
+                                "watchdog",
+                                &format!("Gagal navigasi otomatis ke Kasir Offline: {err}"),
+                            );
+                        }
+                    }
+                }
+            }
+        });
 }
 
 fn focus_main_window(app: &AppHandle) {
@@ -634,37 +932,9 @@ fn save_desktop_config(
 #[tauri::command]
 async fn check_server_health(server_url: String) -> Result<ServerHealthResult, String> {
     let normalized = config::validate_and_normalize_server_url(&server_url)?;
-    let health_url = format!("{normalized}/api/health");
 
     tauri::async_runtime::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout_connect(HEALTH_TIMEOUT)
-            .timeout_read(HEALTH_TIMEOUT)
-            .timeout_write(HEALTH_TIMEOUT)
-            .timeout(HEALTH_TIMEOUT)
-            .build();
-
-        match agent.get(&health_url).call() {
-            Ok(resp) => {
-                let status = resp.status();
-                Ok(ServerHealthResult {
-                    ok: (200..300).contains(&status),
-                    status,
-                    message: format!("Server aktif (HTTP {status})."),
-                })
-            }
-            Err(ureq::Error::Status(status, _)) => Ok(ServerHealthResult {
-                ok: false,
-                status,
-                message: format!("Server merespons HTTP {status}."),
-            }),
-            Err(ureq::Error::Transport(err)) => Ok(ServerHealthResult {
-                ok: false,
-                status: 0,
-                message: format!("Tidak dapat terhubung ke server: {err}"),
-            }),
-        }
+        Ok(probe_server_health_sync(&normalized, HEALTH_TIMEOUT))
     })
     .await
     .map_err(|err| format!("Task cek kesehatan server gagal: {err}"))?
@@ -733,6 +1003,74 @@ fn open_desktop_launcher(
         &state.logger,
     )?;
     navigate_window_to_launcher(&window)
+}
+
+#[tauri::command]
+fn open_offline_pos(
+    reason: Option<String>,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let from_failover = reason.as_deref() == Some("failover");
+    state.online_checkout_busy.store(false, Ordering::SeqCst);
+    state.logger.info(
+        "offline_switch",
+        &format!(
+            "Berpindah ke Mode Kasir Offline (reason={}).",
+            reason.as_deref().unwrap_or("manual")
+        ),
+    );
+    navigate_window_to_offline_pos(&window, from_failover)
+}
+
+#[tauri::command]
+fn offline_stage_cart_handoff(
+    handoff: Option<OfflineCartHandoff>,
+    checkout_busy: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(busy) = checkout_busy {
+        state.online_checkout_busy.store(busy, Ordering::SeqCst);
+    }
+    if let Some(mut payload) = handoff {
+        if payload.items.len() > CART_HANDOFF_MAX_ITEMS {
+            return Err(format!(
+                "Draft keranjang melebihi batas maksimum {CART_HANDOFF_MAX_ITEMS} item."
+            ));
+        }
+        let mut slot = state
+            .cart_handoff
+            .lock()
+            .map_err(|_| "Gagal mengunci buffer handoff keranjang.".to_string())?;
+        if payload.items.is_empty() {
+            *slot = None;
+        } else {
+            payload.discount = if payload.discount.is_finite() && payload.discount > 0.0 {
+                payload.discount
+            } else {
+                0.0
+            };
+            payload.updated_at_ms = chrono::Utc::now().timestamp_millis();
+            *slot = Some(payload);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn offline_take_cart_handoff(
+    scope_key: String,
+    state: State<'_, AppState>,
+) -> Result<Option<OfflineCartHandoff>, String> {
+    let mut slot = state
+        .cart_handoff
+        .lock()
+        .map_err(|_| "Gagal mengunci buffer handoff keranjang.".to_string())?;
+    Ok(take_matching_cart_handoff(
+        &mut slot,
+        &scope_key,
+        chrono::Utc::now().timestamp_millis(),
+    ))
 }
 
 #[tauri::command]
@@ -1195,6 +1533,10 @@ async fn offline_sync_logout(
     server_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<OfflineLogoutResult, String> {
+    if let Ok(mut slot) = state.cart_handoff.lock() {
+        *slot = None;
+    }
+    state.online_checkout_busy.store(false, Ordering::SeqCst);
     let sync = state.sync.clone();
     tauri::async_runtime::spawn_blocking(move || sync.logout(server_url.as_deref()))
         .await
@@ -1514,6 +1856,13 @@ fn apply_linux_webkit_env() {
 
 fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open_item = MenuItem::with_id(app, TRAY_OPEN_ID, "Buka Fahinex POS", true, None::<&str>)?;
+    let offline_item = MenuItem::with_id(
+        app,
+        TRAY_OFFLINE_ID,
+        "Buka Kasir Offline",
+        true,
+        None::<&str>,
+    )?;
     let kiosk_item = MenuItem::with_id(
         app,
         TRAY_KIOSK_ID,
@@ -1529,7 +1878,16 @@ fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         None::<&str>,
     )?;
     let quit_item = MenuItem::with_id(app, TRAY_QUIT_ID, "Keluar", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &kiosk_item, &settings_item, &quit_item])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &offline_item,
+            &kiosk_item,
+            &settings_item,
+            &quit_item,
+        ],
+    )?;
 
     let mut tray_builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -1537,6 +1895,16 @@ fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             TRAY_OPEN_ID => focus_main_window(app),
+            TRAY_OFFLINE_ID => {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let state = app.state::<AppState>();
+                    state.online_checkout_busy.store(false, Ordering::SeqCst);
+                    let _ = navigate_window_to_offline_pos(&window, false);
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
             TRAY_KIOSK_ID => {
                 if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                     let state = app.state::<AppState>();
@@ -1772,6 +2140,8 @@ pub fn run() {
                 barcode_listener: Mutex::new(None),
                 registered_origins: Mutex::new(HashSet::new()),
                 app_exiting: AtomicBool::new(false),
+                cart_handoff: Mutex::new(None),
+                online_checkout_busy: AtomicBool::new(false),
             });
 
             {
@@ -1857,6 +2227,7 @@ pub fn run() {
             }
 
             setup_tray(app)?;
+            spawn_online_server_watchdog(app.handle().clone());
 
             Ok(())
         })
@@ -1869,6 +2240,9 @@ pub fn run() {
             print_raw_escpos,
             open_cash_drawer,
             open_desktop_launcher,
+            open_offline_pos,
+            offline_stage_cart_handoff,
+            offline_take_cart_handoff,
             outbox_enqueue_sale,
             outbox_list_sales,
             outbox_mark_syncing,
@@ -2197,5 +2571,124 @@ mod tests {
             Some("https://pos.fahinex.com:8443/*".to_string())
         );
         assert!(dynamic_origin_pattern("http://example.com").is_err());
+    }
+
+    #[test]
+    fn offline_pos_url_matches_platform_and_failover_query() {
+        let manual = offline_pos_url(false).unwrap();
+        let failover = offline_pos_url(true).unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(manual.as_str(), "http://tauri.localhost/pos.html");
+            assert_eq!(
+                failover.as_str(),
+                "http://tauri.localhost/pos.html?from=failover"
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(manual.as_str(), "tauri://localhost/pos.html");
+            assert_eq!(
+                failover.as_str(),
+                "tauri://localhost/pos.html?from=failover"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_error_url_detection_catches_webview2_error_pages() {
+        assert!(is_browser_error_url(&Url::parse("chrome-error://chromewebdata/").unwrap()));
+        assert!(is_browser_error_url(&Url::parse("edge-error://neterror/").unwrap()));
+        assert!(!is_browser_error_url(&Url::parse("http://localhost:3000/login").unwrap()));
+        assert!(!is_browser_error_url(&Url::parse("http://tauri.localhost/pos.html").unwrap()));
+    }
+
+    #[test]
+    fn watchdog_state_machine_enforces_anti_flapping_and_checkout_guard() {
+        // Healthy stays silent
+        assert_eq!(
+            evaluate_watchdog_step(0, false, true, false),
+            (0, WatchdogDecision::Noop)
+        );
+        // Single failure emits unhealthy warning without switching
+        assert_eq!(
+            evaluate_watchdog_step(0, false, false, false),
+            (
+                1,
+                WatchdogDecision::EmitUnhealthy {
+                    consecutive_failures: 1
+                }
+            )
+        );
+        // Recovery before threshold resets counter and emits recovered
+        assert_eq!(
+            evaluate_watchdog_step(1, false, true, false),
+            (0, WatchdogDecision::EmitRecovered)
+        );
+        // Second consecutive failure while checkout is busy defers switch
+        assert_eq!(
+            evaluate_watchdog_step(1, false, false, true),
+            (
+                2,
+                WatchdogDecision::EmitUnhealthy {
+                    consecutive_failures: 2
+                }
+            )
+        );
+        // Second consecutive failure when idle switches to offline POS
+        assert_eq!(
+            evaluate_watchdog_step(1, false, false, false),
+            (0, WatchdogDecision::SwitchToOffline)
+        );
+        // Error page switches immediately when idle, defers while checkout is busy
+        assert_eq!(
+            evaluate_watchdog_step(0, true, false, true),
+            (0, WatchdogDecision::Noop)
+        );
+        assert_eq!(
+            evaluate_watchdog_step(0, true, false, false),
+            (0, WatchdogDecision::SwitchToOffline)
+        );
+    }
+
+    #[test]
+    fn cart_handoff_respects_scope_and_ttl() {
+        let now_ms: i64 = 1_700_000_000_000;
+        let sample = || OfflineCartHandoff {
+            scope_key: "t1:o1".to_string(),
+            discount: 1000.0,
+            items: vec![OfflineCartHandoffItem {
+                id: "p1".to_string(),
+                is_manual: false,
+                barcode: "8991".to_string(),
+                name: "Kopi".to_string(),
+                qty: 2,
+                price: 5000.0,
+                subtotal: 10000.0,
+                base_price: Some(5000.0),
+                max_stock: Some(10),
+            }],
+            updated_at_ms: now_ms,
+        };
+
+        // Matching scope takes once
+        let mut slot = Some(sample());
+        let taken = take_matching_cart_handoff(&mut slot, "t1:o1", now_ms + 5000);
+        assert!(taken.is_some());
+        assert_eq!(taken.unwrap().items.len(), 1);
+        assert!(slot.is_none());
+
+        // Mismatched scope discards and returns None
+        let mut slot_mismatch = Some(sample());
+        assert!(take_matching_cart_handoff(&mut slot_mismatch, "t2:o9", now_ms + 5000).is_none());
+        assert!(slot_mismatch.is_none());
+
+        // Expired handoff discards and returns None
+        let mut slot_expired = Some(sample());
+        assert!(
+            take_matching_cart_handoff(&mut slot_expired, "t1:o1", now_ms + CART_HANDOFF_TTL_MS + 1)
+                .is_none()
+        );
+        assert!(slot_expired.is_none());
     }
 }

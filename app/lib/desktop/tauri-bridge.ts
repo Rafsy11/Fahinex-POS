@@ -67,6 +67,33 @@ export interface ServerHealthResult {
   message: string;
 }
 
+export interface ServerHealthEventPayload {
+  reachable: boolean;
+  consecutive_failures: number;
+  switching_to_offline: boolean;
+  status: number;
+  message: string;
+}
+
+export interface OfflineCartHandoffItem {
+  id: string;
+  is_manual: boolean;
+  barcode: string;
+  name: string;
+  qty: number;
+  price: number;
+  subtotal: number;
+  base_price?: number | null;
+  max_stock?: number | null;
+}
+
+export interface OfflineCartHandoffPayload {
+  scope_key: string;
+  discount: number;
+  items: OfflineCartHandoffItem[];
+  updated_at_ms?: number;
+}
+
 export interface SpoolerPrinterInfo {
   name: string;
   system_name: string;
@@ -444,9 +471,17 @@ interface TauriCoreLike {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
 
+interface TauriEventLike {
+  listen<T>(
+    event: string,
+    handler: (ev: { event: string; payload: T }) => void
+  ): Promise<() => void>;
+}
+
 interface TauriWindowLike {
   __TAURI__?: {
     core?: TauriCoreLike;
+    event?: TauriEventLike;
   };
 }
 
@@ -611,6 +646,63 @@ export async function openCashDrawerNative(
 export async function openDesktopLauncher(): Promise<void> {
   const invoke = requireTauriInvoke();
   await invoke<void>('open_desktop_launcher');
+}
+
+/**
+ * Navigates the main Tauri window directly to the bundled Offline Cash POS (`pos.html`)
+ * without exiting Kiosk mode.
+ *
+ * @param reason - Optional switch reason (`'manual'` or `'failover'`).
+ * @example
+ * await openOfflinePos('manual');
+ */
+export async function openOfflinePos(reason: 'failover' | 'manual' = 'manual'): Promise<void> {
+  const invoke = requireTauriInvoke();
+  await invoke<void>('open_offline_pos', { reason });
+}
+
+/**
+ * Mirrors the active online cart draft (and checkout-busy flag) into Tauri host memory so
+ * cross-origin failover to `pos.html` preserves uncommitted items safely.
+ *
+ * @param handoff - Scoped cart snapshot (`null` leaves cart untouched while updating `checkoutBusy`).
+ * @param checkoutBusy - Whether an online checkout request is currently in flight.
+ * @example
+ * await offlineStageCartHandoff({ scope_key: 't1:o1', discount: 0, items: [] }, false);
+ */
+export async function offlineStageCartHandoff(
+  handoff: OfflineCartHandoffPayload | null,
+  checkoutBusy?: boolean
+): Promise<void> {
+  const invoke = requireTauriInvoke();
+  await invoke<void>('offline_stage_cart_handoff', {
+    handoff,
+    checkoutBusy: checkoutBusy ?? null,
+  });
+}
+
+/**
+ * Subscribes to a Tauri event emitted from Rust when running inside the desktop shell.
+ * Returns a no-op cleanup function on standard web browsers or during SSR.
+ *
+ * @param eventName - Tauri event identifier (e.g. `'fahinex://server-health'`).
+ * @param handler - Callback invoked with the typed event payload.
+ * @returns Async unsubscribe cleanup callback.
+ * @example
+ * const unlisten = await listenTauriEvent('fahinex://server-health', (ev) => console.log(ev));
+ */
+export async function listenTauriEvent<T>(
+  eventName: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (typeof window === 'undefined') return () => {};
+  const listen = (window as unknown as TauriWindowLike).__TAURI__?.event?.listen;
+  if (typeof listen !== 'function') return () => {};
+  try {
+    return await listen<T>(eventName, ev => handler(ev.payload));
+  } catch {
+    return () => {};
+  }
 }
 
 // ── Track 1: Rust SQLite WAL Outbox IPC ───────────────────────────────────────
