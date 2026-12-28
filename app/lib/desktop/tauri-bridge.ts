@@ -389,6 +389,7 @@ export interface LocalProductInput {
   effective_stock: number;
   pricing_tiers: PricingTierDto[];
   active_discount?: ProductDiscountDto | null;
+  image_version?: string | null;
   updated_at?: string;
 }
 
@@ -1281,4 +1282,25 @@ export async function startBarcodeListener(
 ): Promise<boolean> {
   const invoke = requireTauriInvoke();
   return invoke<boolean>('start_barcode_listener', { overrideConfig: overrideConfig ?? null });
+}
+
+/**
+ * Loads locally cached product thumbnail data URLs from `app_data_dir/thumbs/`
+ * via the Tauri native shell for offline catalog rendering.
+ *
+ * @param scopeKey - Partition key (`tenant_id:outlet_id`).
+ * @param items - Product ID + 12-hex content hash pairs to resolve (max 48 per call).
+ * @returns Map from `product_id` to safe `data:image/...;base64,...` string.
+ * @example
+ * const map = await offlineGetProductThumbnails('t1:o1', [{ product_id: 'p1', image_version: 'a1b2c3d4e5f6' }]);
+ */
+export async function offlineGetProductThumbnails(
+  scopeKey: string,
+  items: Array<{ product_id: string; image_version: string }>
+): Promise<Record<string, string>> {
+  const invoke = requireTauriInvoke();
+  return invoke<Record<string, string>>('offline_get_product_thumbnails', {
+    scopeKey,
+    items,
+  });
 }

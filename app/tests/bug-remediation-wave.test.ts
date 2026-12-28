@@ -49,7 +49,7 @@ test('BUG-06, BUG-07, BUG-08, BUG-27: PaymentPanel filters global promos, allows
   assert.match(src, /dialog\[open\], \[role="dialog"\]\[aria-modal="true"\]/);
 
   const pageSrc = readRepoFile('app/app/page.tsx');
-  assert.match(pageSrc, /shortcutsEnabled=\{!isPaymentDrawerOpen\}/);
+  assert.match(pageSrc, /\{!isPaymentDrawerOpen && \(\s*<PaymentPanel/);
   assert.match(pageSrc, /shortcutsEnabled=\{isPaymentDrawerOpen\}/);
   assert.match(pageSrc, /Number\(data\?\.sell_price \?\? data\?\.price \?\? 0\) <= 0/);
 });
@@ -163,4 +163,28 @@ test('BUG-QA-01..06: public store-settings routes, launcher updater fields, disa
 
   const posApp = readRepoFile('desktop/ui/pos-app.js');
   assert.match(posApp, /el\.syncStatusMessage\.textContent = '';\s*showDialogOrToast\(/);
+});
+
+test('BUG-QA-07..11: single PaymentPanel mount, discount toggle glyph, F2 copy, filter select ids, and non-label radio group heading', () => {
+  const pageSrc = readRepoFile('app/app/page.tsx');
+  assert.match(pageSrc, /\{!isPaymentDrawerOpen && \(\s*<PaymentPanel/);
+
+  const paymentSrc = readRepoFile('app/components/pos/PaymentPanel.tsx');
+  assert.match(paymentSrc, /className="group pos-payment-group pos-discount/);
+  assert.match(paymentSrc, /group-open:hidden/);
+
+  const shortcutsSrc = readRepoFile('app/components/pos/KeyboardShortcutsModal.tsx');
+  assert.match(shortcutsSrc, /Pemilik \/ Admin Toko/);
+
+  const productsTab = readRepoFile('app/components/pos/admin/ProductManagementTab.tsx');
+  assert.match(productsTab, /id="products-filter-category"/);
+  assert.match(productsTab, /id="products-filter-status"/);
+  assert.match(productsTab, /id="products-page-size"/);
+
+  const indexHtml = readRepoFile('desktop/ui/index.html');
+  assert.match(indexHtml, /id="low-spec-mode-label" class="field-label"/);
+  assert.match(indexHtml, /aria-labelledby="low-spec-mode-label"/);
+
+  const launcherCss = readRepoFile('desktop/ui/launcher.css');
+  assert.match(launcherCss, /\.field label,\s*\.field \.field-label/);
 });

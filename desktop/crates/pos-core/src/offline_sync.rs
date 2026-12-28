@@ -6,13 +6,18 @@ use crate::offline_catalog::{
 use crate::outbox::{
     OutboxEntryRecord, SYNCED_MAX_ROWS_PER_SCOPE, SYNCED_RETENTION_DAYS,
 };
+use crate::thumbnails::{
+    detect_image_format, is_safe_product_id, is_valid_image_hash, ThumbnailStore,
+    MAX_THUMBNAIL_BYTES,
+};
 use crate::vault::{
     OsKeyringVault, SessionVault, VAULT_KEY_POS_SESSION, VAULT_KEY_POS_SESSION_META,
 };
 use chrono::Utc;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +26,7 @@ const SESSION_COOKIE_NAME: &str = "pos_session";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(20);
+const THUMB_TIMEOUT: Duration = Duration::from_secs(4);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const BACKGROUND_SYNC_INTERVAL_SECS: u64 = 45;
 const CATALOG_SYNC_PAGE_SIZE: usize = 500;
@@ -133,6 +139,7 @@ pub struct OfflineSyncEngine {
     catalog: OfflineCatalogStore,
     legacy_session_path: PathBuf,
     vault: Arc<dyn SessionVault>,
+    thumbnails: Option<ThumbnailStore>,
     single_flight: Arc<Mutex<()>>,
 }
 
@@ -157,8 +164,15 @@ impl OfflineSyncEngine {
             catalog,
             legacy_session_path,
             vault,
+            thumbnails: None,
             single_flight: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Attaches a scoped [`ThumbnailStore`] for delta thumbnail syncing and logout cleanup.
+    pub fn with_thumbnails(mut self, store: ThumbnailStore) -> Self {
+        self.thumbnails = Some(store);
+        self
     }
 
     pub fn has_sync_session(&self) -> bool {
@@ -519,6 +533,11 @@ impl OfflineSyncEngine {
         let vault_meta_res = self.vault.delete_secret(VAULT_KEY_POS_SESSION_META);
         let file_res = secure_delete_legacy_file(&self.legacy_session_path);
         let catalog_res = self.catalog.clear_active_scope_and_pii();
+        if let Some(ref thumbs) = self.thumbnails {
+            if let Err(err) = thumbs.clear_all() {
+                warnings.push(err);
+            }
+        }
 
         let vault_cleared = match (&vault_token_res, &vault_meta_res) {
             (Ok(()), Ok(())) => true,
@@ -1076,6 +1095,18 @@ impl OfflineSyncEngine {
         scope_with_ts.catalog_expected_total = expected_total.map(|v| v as i64);
         scope_with_ts.catalog_incomplete = catalog_incomplete;
 
+        let thumb_targets: Vec<(String, String)> = local_products
+            .iter()
+            .filter_map(|p| {
+                let hash = p.image_version.as_deref()?.trim();
+                if is_safe_product_id(&p.id) && is_valid_image_hash(hash) {
+                    Some((p.id.trim().to_string(), hash.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
         let products_len = self.catalog.cache_snapshot_with_loyalty(
             scope_with_ts,
             local_products,
@@ -1084,6 +1115,17 @@ impl OfflineSyncEngine {
             None,
             settings_json,
         )?;
+
+        if let Some(ref thumbs) = self.thumbnails {
+            sync_delta_thumbnails(
+                thumbs,
+                base_url,
+                token,
+                scope.scope_key.trim(),
+                &thumb_targets,
+                !catalog_incomplete,
+            );
+        }
 
         Ok(PullSnapshotOutcome {
             products_synced: products_len,
@@ -1190,6 +1232,61 @@ fn build_http_agent() -> ureq::Agent {
         .timeout_write(IO_TIMEOUT)
         .timeout(OVERALL_TIMEOUT)
         .build()
+}
+
+fn build_thumb_http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(THUMB_TIMEOUT)
+        .timeout_read(THUMB_TIMEOUT)
+        .timeout_write(THUMB_TIMEOUT)
+        .timeout(THUMB_TIMEOUT)
+        .build()
+}
+
+fn sync_delta_thumbnails(
+    store: &ThumbnailStore,
+    base_url: &str,
+    token: &str,
+    scope_key: &str,
+    targets: &[(String, String)],
+    allow_prune: bool,
+) {
+    let agent = build_thumb_http_agent();
+    let cookie_hdr = format!("{SESSION_COOKIE_NAME}={token}");
+    let mut active_pairs: HashSet<(String, String)> = HashSet::with_capacity(targets.len());
+
+    for (product_id, hash) in targets {
+        active_pairs.insert((product_id.clone(), hash.clone()));
+        if store.has_thumbnail(scope_key, product_id, hash) {
+            continue;
+        }
+        let url = format!("{base_url}/api/products/{product_id}/image?v={hash}");
+        let Ok(resp) = agent
+            .get(&url)
+            .set("Cookie", &cookie_hdr)
+            .set("Accept", "image/webp,image/jpeg,image/png")
+            .call()
+        else {
+            continue;
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        let mut reader = resp.into_reader().take((MAX_THUMBNAIL_BYTES + 1) as u64);
+        if reader.read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        if buf.is_empty() || buf.len() > MAX_THUMBNAIL_BYTES {
+            continue;
+        }
+        if detect_image_format(&buf).is_none() {
+            continue;
+        }
+        let _ = store.save_thumbnail(scope_key, product_id, hash, &buf);
+    }
+
+    if allow_prune {
+        let _ = store.prune_scope(scope_key, &active_pairs);
+    }
 }
 
 fn build_logout_http_agent() -> ureq::Agent {
@@ -1723,6 +1820,8 @@ struct ApiProductItem {
     pricing_tiers: Vec<ApiPricingTier>,
     #[serde(default)]
     active_discount: Option<ApiProductDiscount>,
+    #[serde(default)]
+    image_version: Option<String>,
 }
 
 impl ApiProductItem {
@@ -1770,6 +1869,10 @@ impl ApiProductItem {
                 starts_at: d.starts_at,
                 expires_at: d.expires_at,
             }),
+            image_version: self
+                .image_version
+                .map(|s| s.trim().to_string())
+                .filter(|s| is_valid_image_hash(s)),
             updated_at: None,
         }
     }
@@ -1897,6 +2000,7 @@ mod tests {
         status: u16,
         headers: Vec<(String, String)>,
         body: String,
+        body_bytes: Option<Vec<u8>>,
     }
 
     impl MockResponse {
@@ -1905,6 +2009,16 @@ mod tests {
                 status,
                 headers: vec![("Content-Type".to_string(), "application/json".to_string())],
                 body: body.to_string(),
+                body_bytes: None,
+            }
+        }
+
+        fn bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Self {
+            Self {
+                status,
+                headers: vec![("Content-Type".to_string(), content_type.to_string())],
+                body: String::new(),
+                body_bytes: Some(bytes),
             }
         }
     }
@@ -1981,18 +2095,22 @@ mod tests {
                                 503 => "Service Unavailable",
                                 _ => "OK",
                             };
+                            let payload_bytes = resp
+                                .body_bytes
+                                .as_deref()
+                                .unwrap_or_else(|| resp.body.as_bytes());
                             let mut raw = format!(
                                 "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
                                 resp.status,
                                 status_text,
-                                resp.body.len()
+                                payload_bytes.len()
                             );
                             for (k, v) in &resp.headers {
                                 raw.push_str(&format!("{k}: {v}\r\n"));
                             }
                             raw.push_str("\r\n");
-                            raw.push_str(&resp.body);
                             let _ = stream.write_all(raw.as_bytes());
+                            let _ = stream.write_all(payload_bytes);
                             let _ = stream.flush();
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -2396,6 +2514,7 @@ mod tests {
                     effective_stock: 10,
                     pricing_tiers: vec![],
                     active_discount: None,
+                    image_version: None,
                     updated_at: None,
                 }],
                 vec![],
@@ -3359,6 +3478,7 @@ mod tests {
                     effective_stock: 5,
                     pricing_tiers: vec![],
                     active_discount: None,
+                    image_version: None,
                     updated_at: None,
                 }],
                 vec![],
@@ -3526,5 +3646,119 @@ mod tests {
             "Sesi berakhir".to_string(),
         );
         assert!(matches!(unauth_403, SalePushOutcome::AuthRequired(_)));
+    }
+
+    #[test]
+    fn delta_thumbnail_sync_downloads_missing_and_prunes_stale_and_clears_on_logout() {
+        let dir = unique_temp_dir("thumb-delta-sync");
+        fs::create_dir_all(&dir).unwrap();
+        let (catalog, mut engine, _vault) = setup_engine(&dir);
+        let thumbs_dir = dir.join("thumbs");
+        let thumb_store = ThumbnailStore::new(thumbs_dir.clone());
+        engine = engine.with_thumbnails(thumb_store.clone());
+
+        let stale_bytes: Vec<u8> = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00".to_vec();
+        thumb_store
+            .save_thumbnail("t-th:o-th", "old-prod", "111111111111", &stale_bytes)
+            .expect("seed stale thumb");
+
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let server = MockServer::start(move |method, path, _headers, _body| {
+            if method == "GET" && path == "/api/auth/me" {
+                return MockResponse::json(
+                    200,
+                    serde_json::json!({
+                        "id": "u-th",
+                        "username": "kasir",
+                        "role": "cashier",
+                        "tenant_id": "t-th",
+                        "outlet_id": "o-th",
+                        "tenant_name": "Kopi",
+                        "outlet_name": "Pusat"
+                    }),
+                );
+            }
+            if method == "GET" && path.starts_with("/api/products?") {
+                return MockResponse::json(
+                    200,
+                    serde_json::json!({
+                        "items": [{
+                            "id": "p-img",
+                            "barcode": "899IMG",
+                            "name": "Es Kopi",
+                            "category": "Minuman",
+                            "unit": "cup",
+                            "sell_price": "18000",
+                            "stock_qty": "10",
+                            "image_version": "abcdef123456"
+                        }],
+                        "total": 1,
+                        "has_more": false
+                    }),
+                );
+            }
+            if method == "GET" && path == "/api/products/p-img/image?v=abcdef123456" {
+                hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return MockResponse::bytes(
+                    200,
+                    "image/webp",
+                    b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00".to_vec(),
+                );
+            }
+            if method == "GET" && path == "/api/store-settings" {
+                return MockResponse::json(
+                    200,
+                    serde_json::json!({"store_name": "Kopi", "pos_layout_mode": "catalog"}),
+                );
+            }
+            if method == "POST" && path == "/api/auth/logout" {
+                return MockResponse::json(200, serde_json::json!({"ok": true}));
+            }
+            MockResponse::json(404, serde_json::json!({"error": "not_found"}))
+        });
+
+        let scope = LocalScopeInput {
+            scope_key: "t-th:o-th".to_string(),
+            tenant_id: "t-th".to_string(),
+            outlet_id: "o-th".to_string(),
+            tenant_name: "Kopi".to_string(),
+            outlet_name: "Pusat".to_string(),
+            user_id: "u-th".to_string(),
+            username: "kasir".to_string(),
+            full_name: "Kasir".to_string(),
+            user_role: "cashier".to_string(),
+            last_synced_at: None,
+            is_active: true,
+            user_email: None,
+            plan_tier: None,
+            plan_label: None,
+            subscription_state: None,
+            catalog_expected_total: None,
+            catalog_incomplete: false,
+        };
+        engine.store_session("tok-th", &server.base_url, &scope).unwrap();
+
+        let report1 = engine
+            .sync_now(&server.base_url, Some("t-th:o-th"))
+            .expect("first sync");
+        assert_eq!(report1.status, OfflineSyncStatus::Synced);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(thumb_store.has_thumbnail("t-th:o-th", "p-img", "abcdef123456"));
+        assert!(!thumb_store.has_thumbnail("t-th:o-th", "old-prod", "111111111111"));
+
+        // Second sync with unchanged hash must NOT re-download thumbnail
+        let _ = engine
+            .sync_now(&server.base_url, Some("t-th:o-th"))
+            .expect("second sync");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Logout wipes thumbnail cache directory completely
+        let _ = engine.logout(Some(&server.base_url)).expect("logout");
+        assert!(!thumbs_dir.exists());
+
+        drop(catalog);
+        drop(engine);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

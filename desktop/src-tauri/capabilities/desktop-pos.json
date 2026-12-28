@@ -45,6 +45,7 @@
     "allow-offline-search-products",
     "allow-offline-lookup-barcode",
     "allow-offline-get-products-by-ids",
+    "allow-offline-get-product-thumbnails",
     "allow-offline-checkout-cash",
     "allow-offline-get-local-daily-report",
     "allow-offline-sync-login",

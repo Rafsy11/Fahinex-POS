@@ -4,10 +4,11 @@ import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import type { CashSession, Discount, OutletSummary } from '@/types/api';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import AppShell from '@/components/layout/AppShell';
-import { Banknote, AlertTriangle, X, CloudOff, RefreshCw, Trash2, Printer } from 'lucide-react';
+import { Banknote, AlertTriangle, X, CloudOff, RefreshCw, Trash2, Printer, Minus, Plus, ShoppingCart } from 'lucide-react';
 
 import dynamic from 'next/dynamic';
 import CartTable from '@/components/pos/CartTable';
+import CatalogPosView from '@/components/pos/CatalogPosView';
 import PaymentPanel, { type PaymentMethod } from '@/components/pos/PaymentPanel';
 import { useGlobalHotkeys } from '@/lib/keyboard/useGlobalHotkeys';
 import { extractApiError } from '@/lib/api/client';
@@ -16,9 +17,12 @@ import {
   DEFAULT_DEVICE_PREFERENCES,
   DEVICE_PREFS_CHANGED_EVENT,
   readDevicePreferences,
+  resolveEffectivePosLayout,
   resolveEffectivePrintSettings,
+  writeDevicePreferences,
   type DevicePrintPreferences,
 } from '@/lib/device/device-preferences';
+import type { PosLayoutMode } from '@/lib/store-settings-types';
 import { useDeviceEnvironment } from '@/hooks/useDeviceEnvironment';
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock';
 import type { CartItem } from '@/types/pos';
@@ -167,6 +171,18 @@ export default function PosDashboard() {
     () => resolveEffectivePrintSettings(storeSettings, devicePrefs),
     [storeSettings, devicePrefs]
   );
+  const effectiveLayoutMode = useMemo(
+    () => resolveEffectivePosLayout(storeSettings, devicePrefs),
+    [storeSettings, devicePrefs]
+  );
+  const [showCatalogCartSheet, setShowCatalogCartSheet] = useState(false);
+  const handleLayoutModeChange = useCallback((nextMode: PosLayoutMode) => {
+    const nextPrefs = writeDevicePreferences(
+      { tenantId: tenantIdRef.current, outletId: outletIdRef.current },
+      { pos_layout_override: nextMode }
+    );
+    setDevicePrefs(nextPrefs);
+  }, []);
   const [adminInitialTab, setAdminInitialTab] = useState<'products' | 'settings' | 'procurement'>('products');
   const [hasCatalogProducts, setHasCatalogProducts] = useState(true);
   const [refreshingKasir, setRefreshingKasir] = useState(false);
@@ -2394,45 +2410,148 @@ export default function PosDashboard() {
             />
           ) : mode === 'warung' ? (
         <>
-          <CartTable
-            items={cart}
-            heldCarts={heldCarts}
-            onHoldCart={handleHoldCurrentCart}
-            onRestoreHeldCart={handleRestoreHeldCart}
-            onDeleteHeldCart={handleDeleteHeldCart}
-            onScan={handleScan}
-            onDecrementProduct={handleDecrementProductById}
-            onAddCatalogItemWithQty={handleAddCatalogItemWithQty}
-            onRemove={handleRemove}
-            onBulkRemove={handleBulkRemove}
-            onChangeQty={handleChangeQty}
-            onAddManualItem={handleAddManualItem}
-            onOpenCatalog={isManagementRole(userRole) ? () => {
-              setAdminInitialTab('products');
-              handleModeChange('admin');
-            } : undefined}
-          />
-
-          {/* Desktop/Tablet Split Payment Panel */}
-          <div className="pos-desktop-only pos-payment-desktop-slot">
-            <PaymentPanel
-              warungTotal={cartSubtotal}
-              discount={discount}
-              onDiscountChange={setDiscount}
-              grandTotal={grandTotal}
-              onPay={handleCheckout}
-              paying={paying}
-              isOffline={isOffline}
-              activeDiscounts={activeDiscounts}
-              loyaltyProgram={loyaltyProgram}
-              selectedCustomer={selectedCustomer}
-              onSelectCustomer={setSelectedCustomer}
-              redeemLoyaltyReward={redeemLoyaltyReward}
-              onRedeemLoyaltyRewardChange={setRedeemLoyaltyReward}
-              loyaltyRewardDiscount={loyaltyRewardDiscount}
-              onToast={showToast}
-              shortcutsEnabled={!isPaymentDrawerOpen}
+          {effectiveLayoutMode === 'catalog' ? (
+            <CatalogPosView
+              items={cart}
+              heldCarts={heldCarts}
+              layoutMode={effectiveLayoutMode}
+              onLayoutModeChange={handleLayoutModeChange}
+              onScan={handleScan}
+              onDecrementProduct={handleDecrementProductById}
+              onHoldCart={handleHoldCurrentCart}
+              onRestoreHeldCart={handleRestoreHeldCart}
+              onDeleteHeldCart={handleDeleteHeldCart}
+              onAddManualItem={handleAddManualItem}
             />
+          ) : (
+            <CartTable
+              items={cart}
+              heldCarts={heldCarts}
+              layoutMode={effectiveLayoutMode}
+              onLayoutModeChange={handleLayoutModeChange}
+              onHoldCart={handleHoldCurrentCart}
+              onRestoreHeldCart={handleRestoreHeldCart}
+              onDeleteHeldCart={handleDeleteHeldCart}
+              onScan={handleScan}
+              onDecrementProduct={handleDecrementProductById}
+              onAddCatalogItemWithQty={handleAddCatalogItemWithQty}
+              onRemove={handleRemove}
+              onBulkRemove={handleBulkRemove}
+              onChangeQty={handleChangeQty}
+              onAddManualItem={handleAddManualItem}
+              onOpenCatalog={isManagementRole(userRole) ? () => {
+                setAdminInitialTab('products');
+                handleModeChange('admin');
+              } : undefined}
+            />
+          )}
+
+          {/* Desktop/Tablet Split Payment Panel (Stacked with Compact Order List in Catalog mode) */}
+          <div
+            className={`pos-desktop-only pos-payment-desktop-slot${
+              effectiveLayoutMode === 'catalog' ? ' pos-payment-desktop-slot--catalog' : ''
+            }`}
+          >
+            {effectiveLayoutMode === 'catalog' && (
+              <section
+                id="catalog-order-cart-panel"
+                aria-label="Keranjang Pesanan"
+                className="pos-catalog-cart-card"
+              >
+                <div className="px-3 py-2 border-b border-outline-variant bg-surface-container-low flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <ShoppingCart size={14} className="text-on-surface-variant shrink-0" aria-hidden="true" />
+                    <h2 className="text-xs font-semibold text-on-surface truncate">
+                      Keranjang Pesanan ({cart.reduce((s, i) => s + i.qty, 0)})
+                    </h2>
+                  </div>
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => applyCart([])}
+                      className="text-[0.6875rem] font-semibold text-error hover:underline cursor-pointer shrink-0"
+                    >
+                      Kosongkan
+                    </button>
+                  )}
+                </div>
+                <div className="flex-1 overflow-y-auto divide-y divide-outline-variant/40">
+                  {cart.length === 0 ? (
+                    <div className="h-full flex items-center justify-center p-4 text-xs text-on-surface-variant text-center">
+                      Ketuk kartu produk untuk menambahkan pesanan
+                    </div>
+                  ) : (
+                    cart.map(item => {
+                      const hasCap = typeof item.maxStock === 'number';
+                      const atMax = hasCap && item.qty >= (item.maxStock as number);
+                      return (
+                        <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-on-surface truncate" title={item.name}>
+                              {item.name}
+                            </p>
+                            <p className="font-mono text-[0.6875rem] text-on-surface-variant tabular-nums">
+                              Rp {item.price.toLocaleString('id-ID')}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={item.qty <= 1 ? `Hapus ${item.name}` : `Kurangi ${item.name}`}
+                              onClick={() => {
+                                if (item.qty <= 1) handleRemove(item.id);
+                                else handleChangeQty(item.id, item.qty - 1);
+                              }}
+                              className="w-7 h-7 min-w-[28px] min-h-[28px] rounded-md border border-outline-variant bg-surface-container-low hover:bg-surface-container-high flex items-center justify-center text-on-surface cursor-pointer"
+                            >
+                              {item.qty <= 1 ? <Trash2 size={12} className="text-error" aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}
+                            </button>
+                            <span className="w-6 text-center font-mono text-xs font-bold tabular-nums text-on-surface">
+                              {item.qty}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Tambah ${item.name}`}
+                              disabled={atMax}
+                              onClick={() => handleChangeQty(item.id, item.qty + 1)}
+                              className="w-7 h-7 min-w-[28px] min-h-[28px] rounded-md border border-outline-variant bg-surface-container-low hover:bg-surface-container-high flex items-center justify-center text-on-surface cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <Plus size={12} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <span className="font-mono text-xs font-semibold tabular-nums text-on-surface text-right w-[4.5rem] shrink-0">
+                            Rp {item.subtotal.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            )}
+
+            <div className={effectiveLayoutMode === 'catalog' ? 'pos-catalog-payment-stack' : 'h-full'}>
+              {!isPaymentDrawerOpen && (
+                <PaymentPanel
+                  warungTotal={cartSubtotal}
+                  discount={discount}
+                  onDiscountChange={setDiscount}
+                  grandTotal={grandTotal}
+                  onPay={handleCheckout}
+                  paying={paying}
+                  isOffline={isOffline}
+                  activeDiscounts={activeDiscounts}
+                  loyaltyProgram={loyaltyProgram}
+                  selectedCustomer={selectedCustomer}
+                  onSelectCustomer={setSelectedCustomer}
+                  redeemLoyaltyReward={redeemLoyaltyReward}
+                  onRedeemLoyaltyRewardChange={setRedeemLoyaltyReward}
+                  loyaltyRewardDiscount={loyaltyRewardDiscount}
+                  onToast={showToast}
+                  shortcutsEnabled
+                />
+              )}
+            </div>
           </div>
 
           {/* Compact Payment Panel Drawer */}
@@ -2465,14 +2584,30 @@ export default function PosDashboard() {
           {/* Compact Sticky Checkout Action Bar (Safe-Area & Virtual Keyboard Aware) */}
           {mode === 'warung' && cart.length > 0 && (
             <div className="pos-compact-only pos-mobile-checkout-bar fixed left-0 right-0 z-30 py-2.5 bg-surface-container-lowest border-t border-outline-variant flex items-center justify-between gap-3">
-              <div className="flex flex-col min-w-0">
-                <span className="text-xs font-medium text-on-surface-variant">
-                  {cart.reduce((s, i) => s + i.qty, 0)} item di keranjang
-                </span>
-                <span className="font-mono font-bold text-base text-on-surface whitespace-nowrap shrink-0 tabular-nums">
-                  Rp {grandTotal.toLocaleString('id-ID')}
-                </span>
-              </div>
+              {effectiveLayoutMode === 'catalog' ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCatalogCartSheet(true)}
+                  className="flex flex-col min-w-0 text-left cursor-pointer"
+                  aria-label="Lihat dan ubah keranjang pesanan"
+                >
+                  <span className="text-xs font-medium text-accent-text underline underline-offset-2">
+                    {cart.reduce((s, i) => s + i.qty, 0)} item · Lihat keranjang
+                  </span>
+                  <span className="font-mono font-bold text-base text-on-surface whitespace-nowrap shrink-0 tabular-nums">
+                    Rp {grandTotal.toLocaleString('id-ID')}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex flex-col min-w-0">
+                  <span className="text-xs font-medium text-on-surface-variant">
+                    {cart.reduce((s, i) => s + i.qty, 0)} item di keranjang
+                  </span>
+                  <span className="font-mono font-bold text-base text-on-surface whitespace-nowrap shrink-0 tabular-nums">
+                    Rp {grandTotal.toLocaleString('id-ID')}
+                  </span>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setIsPaymentDrawerOpen(true)}
@@ -2483,6 +2618,80 @@ export default function PosDashboard() {
               </button>
             </div>
           )}
+
+          {/* Mobile Catalog Cart Review Sheet */}
+          <ModalDialog
+            id="catalog-cart-sheet-dialog"
+            open={showCatalogCartSheet && effectiveLayoutMode === 'catalog'}
+            onClose={() => setShowCatalogCartSheet(false)}
+            title={`Keranjang Pesanan (${cart.reduce((s, i) => s + i.qty, 0)})`}
+            icon={<ShoppingCart size={18} aria-hidden="true" />}
+            maxWidth="28rem"
+            footer={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyCart([]);
+                    setShowCatalogCartSheet(false);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-error-container/60 text-on-error-container border border-error/25 text-xs font-semibold cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCatalogCartSheet(false);
+                    setIsPaymentDrawerOpen(true);
+                  }}
+                  disabled={cart.length === 0}
+                  className="px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Lanjut Bayar (Rp {grandTotal.toLocaleString('id-ID')})
+                </button>
+              </>
+            }
+          >
+            {cart.length === 0 ? (
+              <p className="text-xs text-on-surface-variant text-center py-6">Keranjang kosong.</p>
+            ) : (
+              <div className="flex flex-col divide-y divide-outline-variant/40">
+                {cart.map(item => (
+                  <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-on-surface truncate">{item.name}</p>
+                      <p className="font-mono text-[0.6875rem] text-on-surface-variant tabular-nums">
+                        Rp {item.price.toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={item.qty <= 1 ? `Hapus ${item.name}` : `Kurangi ${item.name}`}
+                        onClick={() => {
+                          if (item.qty <= 1) handleRemove(item.id);
+                          else handleChangeQty(item.id, item.qty - 1);
+                        }}
+                        className="w-8 h-8 rounded-md border border-outline-variant bg-surface-container-low flex items-center justify-center cursor-pointer"
+                      >
+                        {item.qty <= 1 ? <Trash2 size={13} className="text-error" aria-hidden="true" /> : <Minus size={13} aria-hidden="true" />}
+                      </button>
+                      <span className="w-6 text-center font-mono text-xs font-bold tabular-nums">{item.qty}</span>
+                      <button
+                        type="button"
+                        aria-label={`Tambah ${item.name}`}
+                        onClick={() => handleChangeQty(item.id, item.qty + 1)}
+                        className="w-8 h-8 rounded-md border border-outline-variant bg-surface-container-low flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ModalDialog>
         </>
 
       ) : (

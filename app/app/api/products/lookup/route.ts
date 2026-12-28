@@ -26,6 +26,8 @@ export async function GET(request: NextRequest) {
     const result = await tenantQuery(
       tenantCtx,
       `SELECT p.id, p.name, p.category, p.sell_price AS price, p.stock_qty AS stock, p.barcode, p.is_active,
+              (p.image_hash IS NOT NULL) AS has_image,
+              p.image_hash AS image_version,
               COALESCE(ac.auto_convert_stock, 0)::int AS auto_convert_stock,
               (GREATEST(FLOOR(p.stock_qty)::int, 0) + COALESCE(ac.auto_convert_stock, 0))::int AS effective_stock,
               COALESCE(

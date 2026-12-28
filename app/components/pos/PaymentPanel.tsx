@@ -323,10 +323,19 @@ export default function PaymentPanel({
         )}
 
         {/* ── Discount Panel ───────────────────────────────────────────────── */}
-        <details className="pos-payment-group pos-discount shrink-0">
+        <details className="group pos-payment-group pos-discount shrink-0">
           <summary className="pos-discount-summary">
             <span>{discount > 0 ? 'Diskon diterapkan' : 'Tambahkan diskon'}</span>
-            <span>{discount > 0 ? 'Rp ' + discount.toLocaleString('id-ID') : '+'}</span>
+            <span>
+              {discount > 0 ? (
+                `Rp ${discount.toLocaleString('id-ID')}`
+              ) : (
+                <>
+                  <span className="group-open:hidden" aria-hidden="true">+</span>
+                  <span className="hidden group-open:inline" aria-hidden="true">−</span>
+                </>
+              )}
+            </span>
           </summary>
           
           <div className="relative">

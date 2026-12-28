@@ -26,6 +26,8 @@ export interface CachedProduct {
   effective_stock?: number;
   unit?: string;
   category?: string;
+  has_image?: boolean;
+  image_version?: string | null;
   pricing_tiers?: Array<{
     id?: string;
     product_id?: string;
@@ -126,6 +128,7 @@ function toLocalProducts(items: CachedProduct[]): LocalProductInput[] {
       effective_stock: effectiveStock,
       pricing_tiers: pricingTiers,
       active_discount: activeDiscount,
+      image_version: typeof item.image_version === 'string' && item.image_version ? item.image_version : null,
     };
   });
 }
@@ -467,6 +470,8 @@ export async function refreshProductCache(force = false): Promise<CachedProduct[
               effective_stock: r.effective_stock,
               unit: r.unit,
               category: r.category,
+              has_image: Boolean(r.image_version),
+              image_version: r.image_version ?? null,
               pricing_tiers: r.pricing_tiers,
               active_discount: r.active_discount,
             }));

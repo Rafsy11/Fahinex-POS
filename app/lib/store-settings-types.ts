@@ -1,5 +1,6 @@
 export type PrintMode = 'browser' | 'cups' | 'bluetooth';
 export type ReceiptPaperWidth = 58 | 80;
+export type PosLayoutMode = 'retail' | 'catalog';
 
 export interface StoreSettings {
   store_name: string;
@@ -11,6 +12,7 @@ export interface StoreSettings {
   receipt_footer: string;
   print_mode: PrintMode;
   receipt_paper_width: ReceiptPaperWidth;
+  pos_layout_mode: PosLayoutMode;
   auto_print_receipt: boolean;
   split_payment_enabled: boolean;
   transfer_payment_enabled: boolean;
@@ -29,6 +31,7 @@ export interface PublicStoreBranding {
 
 export const VALID_PRINT_MODES: readonly PrintMode[] = ['browser', 'cups', 'bluetooth'] as const;
 export const VALID_RECEIPT_PAPER_WIDTHS: readonly ReceiptPaperWidth[] = [58, 80] as const;
+export const VALID_POS_LAYOUT_MODES: readonly PosLayoutMode[] = ['retail', 'catalog'] as const;
 export const MIN_STORE_SESSION_HOURS = 1;
 export const MAX_STORE_SESSION_HOURS = 72;
 export const DEFAULT_STORE_SESSION_HOURS = 24;
@@ -48,6 +51,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   receipt_footer: 'Terima kasih telah berbelanja!',
   print_mode: 'browser',
   receipt_paper_width: 58,
+  pos_layout_mode: 'retail',
   auto_print_receipt: false,
   split_payment_enabled: false,
   transfer_payment_enabled: false,
@@ -159,6 +163,16 @@ export function sanitizeStoreSettingsPatch(raw: unknown): StoreSettingsValidatio
     patch.receipt_paper_width = parsedWidth as ReceiptPaperWidth;
   }
 
+  if ('pos_layout_mode' in input) {
+    if (
+      typeof input.pos_layout_mode !== 'string' ||
+      !VALID_POS_LAYOUT_MODES.includes(input.pos_layout_mode as PosLayoutMode)
+    ) {
+      return { valid: false, patch: {}, error: 'Mode tampilan kasir harus retail atau catalog.' };
+    }
+    patch.pos_layout_mode = input.pos_layout_mode as PosLayoutMode;
+  }
+
   if ('auto_print_receipt' in input) {
     if (typeof input.auto_print_receipt !== 'boolean') {
       return { valid: false, patch: {}, error: 'Format auto_print_receipt harus boolean.' };
@@ -238,6 +252,12 @@ export function normalizeStoreSettings(row: Partial<StoreSettings> | null | unde
     ? (rawWidth as ReceiptPaperWidth)
     : DEFAULT_STORE_SETTINGS.receipt_paper_width;
 
+  const rawLayout = row.pos_layout_mode;
+  const posLayoutMode: PosLayoutMode =
+    typeof rawLayout === 'string' && VALID_POS_LAYOUT_MODES.includes(rawLayout as PosLayoutMode)
+      ? (rawLayout as PosLayoutMode)
+      : DEFAULT_STORE_SETTINGS.pos_layout_mode;
+
   const rawSessionHours = Number(row.session_duration_hours);
   const sessionDurationHours =
     Number.isInteger(rawSessionHours) &&
@@ -256,6 +276,7 @@ export function normalizeStoreSettings(row: Partial<StoreSettings> | null | unde
     receipt_footer: typeof row.receipt_footer === 'string' && row.receipt_footer.trim() ? row.receipt_footer.trim() : DEFAULT_STORE_SETTINGS.receipt_footer,
     print_mode: printMode,
     receipt_paper_width: paperWidth,
+    pos_layout_mode: posLayoutMode,
     auto_print_receipt: Boolean(row.auto_print_receipt),
     split_payment_enabled: Boolean(row.split_payment_enabled),
     transfer_payment_enabled: Boolean(row.transfer_payment_enabled),

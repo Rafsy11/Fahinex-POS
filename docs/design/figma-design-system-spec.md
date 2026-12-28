@@ -85,6 +85,8 @@ Semua frame induk wajib menggunakan `figma.createAutoLayout()` dengan sizing `HU
 8. **`Commerce/QrisCard`** (`Variant=Direct | CashChange | Split` — hanya frame QR image memakai fill `#FFFFFF` quiet-zone; seluruh container luar terikat `surface/dim`, nominal memakai `text/primary`)
 9. **`Analytics/MetricStrip`, `Analytics/PaymentMixBar`, & `Analytics/AccountingPnL`** (flat Stripe-style 3-column KPI strip tanpa PPOB, stack bar `Tunai / QRIS / Transfer`, serta tabel Laba Rugi single-rail gaya Xero dengan alignment `Δ = 0.00px`, subtotal band `-mx-2.5 px-2.5`, double-border total, dan memo konsinyasi terpisah di bawah total)
 10. **`Illustration/LoginMerchant`** (`Theme=Dark | Light`, impor via `figma.createNodeFromSvg()` dengan grup semantik `#login-art-character` sebagai Mask Group `isMask = true`)
+11. **`Commerce/CatalogProductCard`** (`COMPONENT_SET` — `State=Default | InCart | OutOfStock | Unpriced | Promo`, `Media=Photo | Monogram`, `Theme=Dark | Light`, Auto-Layout vertikal `radius/lg = 12`, rasio gambar **`4:3`**, footer solid: nama maks. 2 baris + harga `Mono/Data` `tabular-nums` + coret harga promo + sisa stok, state `InCart` memakai stroke `2px` `brand/signal-teal` + badge `Nx` kanan atas + tombol `−` `28×28px` kiri atas, `Media=Monogram` memakai 8 palet pastel deterministik per kategori)
+12. **`Navigation/PosLayoutToggle`** (`Mode=Retail | Katalog`, segmented pill `border/subtle`, item aktif `brand/primary` + `brand/on-primary`)
 
 ## 4. Responsive, Accessibility & Print Contracts
 
@@ -93,6 +95,9 @@ Semua frame induk wajib menggunakan `figma.createAutoLayout()` dengan sizing `HU
   - **Compact (`<=767px` atau touch landscape `<=500px` tinggi):** Header tanpa tabrakan (padat `44px` di landscape), `BottomNav` (`64px` portrait / `48px` horizontal landscape), `PaymentPanel` via modal drawer, Admin mengalir vertikal tanpa height-lock `overflow-hidden`.
   - **Tablet (`768×1024`):** Split POS dengan `PaymentPanel` `288px` dan `@container cart-pane < 34rem` otomatis menggunakan Touch Card View (nol pemecahan kolom `Subtotal`), `Scan Kamera` aktif untuk `any-pointer: coarse`, seluruh target sentuh `>= 44×44px`.
   - **Desktop (`1024–1440px`) & Ultrawide (`1920×1080`):** Admin dibatasi `max-w-[1440px]`, Quick-Pick grid intrinsik `auto-fill minmax(168px, 1fr)`, `PaymentPanel` ter-clamp `clamp(17.5rem, 29vw, 24rem)` / `max-inline-size: min(38vw, 440px)` agar tahan zoom OS `200%` (WCAG 1.4.4).
+  - **Dual-Mode Kasir (`Retail` vs `Katalog`):**
+    - `Retail` (`pos_layout_mode = 'retail'`): tabel keranjang penuh + panel pembayaran (`~71% : 29%`).
+    - `Katalog` (`pos_layout_mode = 'catalog'`): desktop `1280×800` split **`65% : 35%`** (`grid-cols-4`), tablet `1024×768` split **`62% : 38%`** (`grid-cols-3`), mobile `390×844` (`grid-cols-2` + sticky bottom bar + modal **Keranjang Pesanan**); kolom kanan menumpuk **Keranjang Pesanan** scrollable di atas `PaymentPanel` single-mounted.
   - **Foldable (`horizontal-viewport-segments: 2`):** Split column mengikuti `env(viewport-segment-width 0 0)` tanpa konten menabrak engsel.
 
 ## 5. Target Figma Pages & Artboards
@@ -100,5 +105,5 @@ Semua frame induk wajib menggunakan `figma.createAutoLayout()` dengan sizing `HU
 - **Page 1 — `00 Foundations`**: Swatch matrix (`Dark`, `Light`, `High Contrast`, `Print`), typography specimen (`rem`-scaled), elevation/border discipline, touch target `44×44px` spec.
 - **Page 2 — `01 Components`**: Semua 10 `COMPONENT_SET` di atas (termasuk state `Focus` & `ForcedColors`).
 - **Page 3 — `02 Auth & Resilience`**: `/login` (`1440×900` 60/40 split, `667×375` short landscape, `360×640` mobile), `loading.tsx`, `error.tsx`, `not-found.tsx`, `<noscript>`.
-- **Page 4 — `03 POS Counter`**: `/` Desktop (`1440×900` & `1920×1080`), Tablet Portrait (`768×1024`), Phone Landscape (`667×375`), Small Phone (`360×640`), `QrisPaymentModal`.
+- **Page 4 — `03 POS Counter`**: `/` Desktop (`1440×900` & `1920×1080`), **Dual-Mode Kasir `Catalog` (`1280×800` `65/35` & `1024×768` `62/38`)**, Tablet Portrait (`768×1024`), Phone Landscape (`667×375`), Small Phone (`360×640`), `QrisPaymentModal`.
 - **Page 5 — `04 Admin & Print`**: `AdminWorkspace` (Expanded `240px` / Icon-Rail `56px` / Mobile `360×640`), `/pos/reports` (`1440×900`, `360×640`, & **`A4 Print`**).

@@ -1,6 +1,8 @@
 import {
+  VALID_POS_LAYOUT_MODES,
   VALID_PRINT_MODES,
   VALID_RECEIPT_PAPER_WIDTHS,
+  type PosLayoutMode,
   type PrintMode,
   type ReceiptPaperWidth,
   type StoreSettings,
@@ -12,6 +14,7 @@ export type EffectivePrintSettings = Omit<StoreSettings, 'print_mode'> & {
   print_mode: EffectivePrintMode;
 };
 export type PaperWidthOverride = 'inherit' | ReceiptPaperWidth;
+export type PosLayoutOverride = 'inherit' | PosLayoutMode;
 export type CameraPlatform = 'ios' | 'android' | 'desktop';
 
 export interface DevicePreferencesScope {
@@ -22,12 +25,14 @@ export interface DevicePreferencesScope {
 export interface DevicePrintPreferences {
   print_mode_override: PrintModeOverride;
   paper_width_override: PaperWidthOverride;
+  pos_layout_override: PosLayoutOverride;
   keep_screen_awake: boolean;
 }
 
 export const DEFAULT_DEVICE_PREFERENCES: DevicePrintPreferences = {
   print_mode_override: 'inherit',
   paper_width_override: 'inherit',
+  pos_layout_override: 'inherit',
   keep_screen_awake: true,
 };
 
@@ -88,6 +93,14 @@ export function normalizeDevicePreferences(raw: unknown): DevicePrintPreferences
         ? (parsedPaperWidth as ReceiptPaperWidth)
         : DEFAULT_DEVICE_PREFERENCES.paper_width_override;
 
+  const rawLayout = input.pos_layout_override;
+  const posLayoutOverride: PosLayoutOverride =
+    rawLayout === 'inherit'
+      ? 'inherit'
+      : typeof rawLayout === 'string' && VALID_POS_LAYOUT_MODES.includes(rawLayout as PosLayoutMode)
+        ? (rawLayout as PosLayoutMode)
+        : DEFAULT_DEVICE_PREFERENCES.pos_layout_override;
+
   const keepScreenAwake =
     typeof input.keep_screen_awake === 'boolean'
       ? input.keep_screen_awake
@@ -96,6 +109,7 @@ export function normalizeDevicePreferences(raw: unknown): DevicePrintPreferences
   return {
     print_mode_override: printModeOverride,
     paper_width_override: paperWidthOverride,
+    pos_layout_override: posLayoutOverride,
     keep_screen_awake: keepScreenAwake,
   };
 }
@@ -174,6 +188,29 @@ export function resolveEffectivePrintSettings(
         ? devicePrefs.paper_width_override
         : storeSettings.receipt_paper_width,
   };
+}
+
+/**
+ * Resolves the effective cashier layout mode (`retail` vs `catalog`) from the
+ * store default and any local per-device override.
+ *
+ * @param storeSettings - Outlet default settings loaded from server.
+ * @param devicePrefs - Local device preference overrides.
+ * @returns Effective `PosLayoutMode` (`'retail'` or `'catalog'`).
+ * @example
+ * const layoutMode = resolveEffectivePosLayout(storeSettings, devicePrefs);
+ */
+export function resolveEffectivePosLayout(
+  storeSettings: Pick<StoreSettings, 'pos_layout_mode'> | null | undefined,
+  devicePrefs: Pick<DevicePrintPreferences, 'pos_layout_override'> | null | undefined
+): PosLayoutMode {
+  if (devicePrefs && devicePrefs.pos_layout_override !== 'inherit') {
+    return devicePrefs.pos_layout_override;
+  }
+  if (storeSettings?.pos_layout_mode === 'catalog') {
+    return 'catalog';
+  }
+  return 'retail';
 }
 
 /**

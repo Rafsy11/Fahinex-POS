@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-const LATEST_SCHEMA_VERSION: i64 = 6;
+const LATEST_SCHEMA_VERSION: i64 = 7;
 const BACKUP_FILE_PREFIX: &str = "fahinex-pos-";
 const BACKUP_FILE_SUFFIX: &str = ".db";
 
@@ -180,6 +180,14 @@ FROM local_discounts;
 DROP TABLE local_discounts;
 ALTER TABLE local_discounts_v6 RENAME TO local_discounts;
 PRAGMA user_version = 6;
+";
+
+const MIGRATION_V7_COLUMNS: &[(&str, &str)] = &[
+    ("image_version", "TEXT"),
+];
+
+const MIGRATION_V7_SQL: &str = "
+PRAGMA user_version = 7;
 ";
 
 /// Shared thread-safe SQLite WAL database handle configured for power-loss resilience
@@ -519,6 +527,38 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
             .map_err(|err| format!("Gagal commit migrasi SQLite v6: {err}"))?;
     }
 
+    if current_version < 7 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| format!("Gagal memulai migrasi SQLite v7: {err}"))?;
+        let mut existing_cols = std::collections::HashSet::new();
+        {
+            let mut stmt = tx
+                .prepare("PRAGMA table_info(local_products);")
+                .map_err(|err| format!("Gagal membaca skema local_products v7: {err}"))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|err| format!("Gagal membaca kolom local_products v7: {err}"))?;
+            for row in rows {
+                let name =
+                    row.map_err(|err| format!("Gagal iterasi kolom local_products v7: {err}"))?;
+                existing_cols.insert(name);
+            }
+        }
+        for (col_name, col_def) in MIGRATION_V7_COLUMNS {
+            if !existing_cols.contains(*col_name) {
+                let sql = format!("ALTER TABLE local_products ADD COLUMN {col_name} {col_def};");
+                tx.execute_batch(&sql).map_err(|err| {
+                    format!("Gagal menambahkan kolom local_products.{col_name} pada migrasi v7: {err}")
+                })?;
+            }
+        }
+        tx.execute_batch(MIGRATION_V7_SQL)
+            .map_err(|err| format!("Gagal menjalankan migrasi SQLite v7: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("Gagal commit migrasi SQLite v7: {err}"))?;
+    }
+
     let final_version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(|err| format!("Gagal memverifikasi user_version SQLite: {err}"))?;
@@ -710,6 +750,37 @@ mod tests {
             })
             .expect("insert category discount after v6 migration");
         drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v6_database_to_v7_adding_image_version() {
+        let (dir, db_path) = unique_temp_db("migrate-v6-v7");
+        fs::create_dir_all(&dir).expect("create dir");
+        {
+            let conn = Connection::open(&db_path).expect("create v6 db");
+            conn.execute_batch(CONNECTION_PRAGMAS).unwrap();
+            conn.execute_batch(MIGRATION_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V6_SQL).unwrap();
+        }
+        let db = SqliteWalDb::open(&db_path).expect("migrate v6->v7");
+        let uv: i64 = db
+            .with_conn(|conn| conn.query_row("PRAGMA user_version;", [], |r| r.get(0)))
+            .expect("read uv");
+        assert_eq!(uv, LATEST_SCHEMA_VERSION);
+        let has_col: bool = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare("PRAGMA table_info(local_products);")?;
+                let names: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(names.iter().any(|n| n == "image_version"))
+            })
+            .expect("check image_version col");
+        assert!(has_col);
+        drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
 

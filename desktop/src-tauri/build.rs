@@ -54,6 +54,7 @@ fn main() {
                 "offline_search_products",
                 "offline_lookup_barcode",
                 "offline_get_products_by_ids",
+                "offline_get_product_thumbnails",
                 "offline_checkout_cash",
                 "offline_get_local_daily_report",
                 "offline_sync_login",

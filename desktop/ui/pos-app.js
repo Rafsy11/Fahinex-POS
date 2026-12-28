@@ -13,6 +13,18 @@
   var ESC_CLEAR_CONFIRM_MIN_ITEMS = 2;
   var QUICK_PICK_STORAGE_KEY = 'pos_quick_pick_open';
   var HELD_CARTS_PREFIX = 'fahinex_offline_held_carts:';
+  var LAYOUT_MODE_PREFIX = 'fahinex_offline_layout_mode:';
+  var MAX_THUMB_CACHE_ENTRIES = 200;
+  var MONOGRAM_TONES = [
+    'catalog-monogram-teal',
+    'catalog-monogram-sky',
+    'catalog-monogram-emerald',
+    'catalog-monogram-amber',
+    'catalog-monogram-rose',
+    'catalog-monogram-violet',
+    'catalog-monogram-indigo',
+    'catalog-monogram-orange',
+  ];
   var THEME_STORAGE_KEY = 'theme';
   var DEFAULT_QUICK_CASH = [5000, 10000, 20000, 50000, 100000, 200000];
   var QUICK_CASH_THRESHOLDS = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000];
@@ -36,6 +48,8 @@
     outboxEntries: [],
     catalog: [],
     catalogCategory: 'Semua',
+    layoutMode: 'retail',
+    thumbCache: new Map(),
     quickPickOpen: false,
     searchResults: [],
     searchSelectedIdx: -1,
@@ -123,6 +137,19 @@
     btnToggleQuickPick: document.getElementById('btn-toggle-quick-pick'),
     quickPickPanel: document.getElementById('quick-pick-panel'),
     quickPickCategories: document.getElementById('quick-pick-categories'),
+    btnLayoutRetail: document.getElementById('btn-layout-retail'),
+    btnLayoutCatalog: document.getElementById('btn-layout-catalog'),
+    panelPos: document.getElementById('panel-pos'),
+    cartTableSection: document.getElementById('cart-table-section'),
+    cartTableHeader: document.getElementById('cart-table-header'),
+    catalogViewPanel: document.getElementById('catalog-view-panel'),
+    catalogViewCategories: document.getElementById('catalog-view-categories'),
+    catalogViewMeta: document.getElementById('catalog-view-meta'),
+    catalogViewGrid: document.getElementById('catalog-view-grid'),
+    catalogOrderCart: document.getElementById('catalog-order-cart'),
+    catalogOrderCartTitle: document.getElementById('catalog-order-cart-title'),
+    catalogOrderCartBody: document.getElementById('catalog-order-cart-body'),
+    btnCatalogClearCart: document.getElementById('btn-catalog-clear-cart'),
     btnRefreshCatalog: document.getElementById('btn-refresh-catalog'),
     btnReadScale: document.getElementById('btn-read-scale'),
     scaleWeightBadge: document.getElementById('scale-weight-badge'),
@@ -1191,8 +1218,307 @@
     el.quickPickCategories.replaceChildren.apply(el.quickPickCategories, pills);
   }
 
+  function getProductMonogram(name) {
+    var cleaned = String(name || '')
+      .replace(/[^A-Za-z0-9\s]+/g, ' ')
+      .trim();
+    if (!cleaned) return 'PR';
+    var parts = cleaned.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+    return parts[0].slice(0, 2).toUpperCase() || 'PR';
+  }
+
+  function getProductMonogramTone(seed) {
+    var text = String(seed || '').trim().toLowerCase();
+    if (!text) return MONOGRAM_TONES[0];
+    var hash = 2166136261;
+    for (var i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return MONOGRAM_TONES[(hash >>> 0) % MONOGRAM_TONES.length];
+  }
+
+  function resolveEffectiveLayoutMode() {
+    var override = safeStorageGet(LAYOUT_MODE_PREFIX + state.scopeKey);
+    if (override === 'retail' || override === 'catalog') {
+      return override;
+    }
+    if (state.storeSettings && state.storeSettings.pos_layout_mode === 'catalog') {
+      return 'catalog';
+    }
+    return 'retail';
+  }
+
+  function applyLayoutMode(nextMode, persistOverride) {
+    var mode = nextMode === 'catalog' ? 'catalog' : 'retail';
+    state.layoutMode = mode;
+    if (persistOverride) {
+      safeStorageSet(LAYOUT_MODE_PREFIX + state.scopeKey, mode);
+    }
+    if (el.panelPos) {
+      el.panelPos.setAttribute('data-layout', mode);
+    }
+    if (el.btnLayoutRetail) {
+      el.btnLayoutRetail.setAttribute('aria-pressed', mode === 'retail' ? 'true' : 'false');
+    }
+    if (el.btnLayoutCatalog) {
+      el.btnLayoutCatalog.setAttribute('aria-pressed', mode === 'catalog' ? 'true' : 'false');
+    }
+    if (el.btnToggleQuickPick) {
+      el.btnToggleQuickPick.classList.toggle('hidden', mode === 'catalog');
+    }
+    if (el.quickPickPanel) {
+      el.quickPickPanel.classList.toggle('hidden', mode === 'catalog' || !state.quickPickOpen);
+    }
+    if (el.cartTableHeader) {
+      el.cartTableHeader.classList.toggle('hidden', mode === 'catalog');
+    }
+    if (el.catalogViewPanel) {
+      el.catalogViewPanel.classList.toggle('hidden', mode !== 'catalog');
+    }
+    if (el.catalogOrderCart) {
+      el.catalogOrderCart.classList.toggle('hidden', mode !== 'catalog');
+    }
+    if (el.cartList) {
+      if (mode === 'catalog' && el.catalogOrderCartBody && el.cartList.parentNode !== el.catalogOrderCartBody) {
+        el.catalogOrderCartBody.appendChild(el.cartList);
+      } else if (mode === 'retail' && el.cartTableSection && el.cartList.parentNode !== el.cartTableSection) {
+        el.cartTableSection.appendChild(el.cartList);
+      }
+    }
+    renderCatalogView();
+  }
+
+  function pruneThumbCache() {
+    while (state.thumbCache.size > MAX_THUMB_CACHE_ENTRIES) {
+      var oldestKey = state.thumbCache.keys().next().value;
+      if (!oldestKey) break;
+      state.thumbCache.delete(oldestKey);
+    }
+  }
+
+  async function hydrateCatalogThumbnails(visibleProducts) {
+    var invoke = getInvoke();
+    if (!invoke || !state.paired || !Array.isArray(visibleProducts) || visibleProducts.length === 0) {
+      return;
+    }
+    var missing = [];
+    for (var i = 0; i < visibleProducts.length && missing.length < 48; i += 1) {
+      var p = visibleProducts[i];
+      if (!p || !p.id || !p.image_version) continue;
+      var cacheKey = state.scopeKey + ':' + p.id + ':' + p.image_version;
+      if (!state.thumbCache.has(cacheKey)) {
+        missing.push({ product_id: p.id, image_version: p.image_version });
+      }
+    }
+    if (missing.length === 0) return;
+
+    try {
+      var map = await invoke('offline_get_product_thumbnails', {
+        scopeKey: state.scopeKey,
+        items: missing,
+      });
+      if (!map || typeof map !== 'object') return;
+      var updated = false;
+      for (var j = 0; j < missing.length; j += 1) {
+        var req = missing[j];
+        var dataUrl = map[req.product_id];
+        if (typeof dataUrl === 'string' && dataUrl.indexOf('data:image/') === 0) {
+          state.thumbCache.set(state.scopeKey + ':' + req.product_id + ':' + req.image_version, dataUrl);
+          updated = true;
+        }
+      }
+      pruneThumbCache();
+      if (updated && state.layoutMode === 'catalog') {
+        renderCatalogViewGridOnly();
+      }
+    } catch (_err) {
+      // Keep monogram fallback on thumbnail IPC errors
+    }
+  }
+
+  function renderCatalogViewCategories() {
+    if (!el.catalogViewCategories) return;
+    var counts = { Semua: state.catalog.length };
+    var cats = ['Semua'];
+    for (var i = 0; i < state.catalog.length; i += 1) {
+      var c = String((state.catalog[i] && state.catalog[i].category) || '').trim() || 'Umum';
+      if (counts[c] === undefined) {
+        counts[c] = 0;
+        cats.push(c);
+      }
+      counts[c] += 1;
+    }
+    if (counts[state.catalogCategory] === undefined) {
+      state.catalogCategory = 'Semua';
+    }
+    var pills = cats.map(function (cat) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cat-pill chip-ellipsis-expand';
+      b.setAttribute('aria-pressed', cat === state.catalogCategory ? 'true' : 'false');
+      b.setAttribute('title', cat);
+      b.textContent = cat + ' (' + counts[cat] + ')';
+      b.addEventListener('click', function () {
+        state.catalogCategory = cat;
+        renderCatalogView();
+      });
+      return b;
+    });
+    el.catalogViewCategories.replaceChildren.apply(el.catalogViewCategories, pills);
+  }
+
+  function getFilteredCatalogViewProducts() {
+    if (state.catalogCategory === 'Semua') return state.catalog;
+    return state.catalog.filter(function (p) {
+      var cat = String((p && p.category) || '').trim() || 'Umum';
+      return cat === state.catalogCategory;
+    });
+  }
+
+  function renderCatalogViewGridOnly() {
+    if (!el.catalogViewGrid) return;
+    if (!state.paired) {
+      var info = document.createElement('div');
+      info.className = 'empty-state';
+      info.textContent =
+        'Belum terhubung ke akun toko — gunakan "Item Manual (Alt+N)" atau login di menu Sinkron.';
+      el.catalogViewGrid.replaceChildren(info);
+      if (el.catalogViewMeta) el.catalogViewMeta.textContent = 'Belum terhubung';
+      return;
+    }
+    var filtered = getFilteredCatalogViewProducts();
+    if (el.catalogViewMeta) {
+      el.catalogViewMeta.textContent = filtered.length + ' produk';
+    }
+    if (filtered.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'Tidak ada produk di kategori ini.';
+      el.catalogViewGrid.replaceChildren(empty);
+      return;
+    }
+    var inCartById = getInCartQtyById();
+    var nodes = filtered.map(function (prod) {
+      var card = document.createElement('article');
+      card.className = 'catalog-v-card';
+      var rawPrice = Number(prod.sell_price || 0);
+      var unpriced = !Number.isFinite(rawPrice) || rawPrice <= 0;
+      var stock = Math.max(0, Math.floor(Number(prod.effective_stock || 0)));
+      var inCartQty = inCartById[prod.id] || 0;
+      var remaining = Math.max(0, stock - inCartQty);
+      var outOfStock = stock <= 0;
+      var atMax = !outOfStock && remaining <= 0;
+      var unavailable = outOfStock || atMax || unpriced;
+      card.setAttribute('data-in-cart', inCartQty > 0 ? 'true' : 'false');
+      card.setAttribute('data-unavailable', unavailable ? 'true' : 'false');
+
+      var addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'catalog-v-add-btn';
+      addBtn.disabled = unavailable;
+
+      var media = document.createElement('div');
+      media.className = 'catalog-v-media';
+      var thumbKey = prod.image_version
+        ? state.scopeKey + ':' + prod.id + ':' + prod.image_version
+        : null;
+      var cachedUrl = thumbKey ? state.thumbCache.get(thumbKey) : null;
+      if (cachedUrl) {
+        var img = document.createElement('img');
+        img.src = cachedUrl;
+        img.alt = prod.name;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        media.appendChild(img);
+      } else {
+        var mono = document.createElement('div');
+        mono.className = 'catalog-v-monogram ' + getProductMonogramTone(prod.category || prod.name);
+        mono.setAttribute('aria-hidden', 'true');
+        mono.textContent = getProductMonogram(prod.name);
+        media.appendChild(mono);
+      }
+
+      var body = document.createElement('div');
+      body.className = 'catalog-v-body';
+
+      var nameEl = document.createElement('span');
+      nameEl.className = 'catalog-v-name';
+      nameEl.textContent = prod.name;
+
+      var priceEl = document.createElement('span');
+      priceEl.className = 'catalog-v-price';
+      if (unpriced) {
+        priceEl.textContent = 'Belum ada harga';
+      } else {
+        var preview = computeUnitPrice(1, rawPrice, prod.pricing_tiers, prod.active_discount);
+        priceEl.textContent = formatRp(preview.unitPrice);
+      }
+
+      var stockEl = document.createElement('span');
+      stockEl.className = 'catalog-v-stock';
+      if (outOfStock) {
+        stockEl.className += ' is-out';
+        stockEl.textContent = 'Habis';
+      } else if (atMax) {
+        stockEl.className += ' is-max';
+        stockEl.textContent = 'Maks (' + stock + ')';
+      } else {
+        stockEl.textContent = 'Sisa ' + remaining;
+      }
+
+      body.appendChild(nameEl);
+      body.appendChild(priceEl);
+      body.appendChild(stockEl);
+      addBtn.appendChild(media);
+      addBtn.appendChild(body);
+      addBtn.addEventListener('click', function () {
+        addCatalogProductToCart(prod);
+      });
+      addBtn.addEventListener('contextmenu', function (ev) {
+        if (inCartQty <= 0) return;
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        decrementProductById(prod.id);
+      });
+      card.appendChild(addBtn);
+
+      if (inCartQty > 0) {
+        var badge = document.createElement('span');
+        badge.className = 'catalog-v-qty-badge';
+        badge.textContent = inCartQty + 'x';
+        card.appendChild(badge);
+
+        var decBtn = document.createElement('button');
+        decBtn.type = 'button';
+        decBtn.className = 'catalog-v-dec-btn';
+        decBtn.setAttribute('aria-label', 'Kurangi 1 ' + prod.name);
+        decBtn.textContent = '−';
+        decBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          decrementProductById(prod.id);
+        });
+        card.appendChild(decBtn);
+      }
+      return card;
+    });
+    el.catalogViewGrid.replaceChildren.apply(el.catalogViewGrid, nodes);
+  }
+
+  function renderCatalogView() {
+    if (state.layoutMode !== 'catalog') return;
+    renderCatalogViewCategories();
+    renderCatalogViewGridOnly();
+    void hydrateCatalogThumbnails(getFilteredCatalogViewProducts());
+  }
+
   function renderCatalog() {
     renderQuickPickCategories();
+    if (state.layoutMode === 'catalog') {
+      renderCatalogView();
+    }
     if (!state.paired) {
       var info = document.createElement('div');
       info.className = 'empty-state';
@@ -1642,6 +1968,12 @@
       empty.appendChild(title);
       empty.appendChild(hints);
       el.cartList.replaceChildren(empty);
+      if (el.catalogOrderCartTitle) {
+        el.catalogOrderCartTitle.textContent = 'Keranjang Pesanan (0)';
+      }
+      if (el.btnCatalogClearCart) {
+        el.btnCatalogClearCart.classList.add('hidden');
+      }
       renderCatalog();
       renderSummary();
       return;
@@ -1879,6 +2211,15 @@
     });
 
     el.cartList.replaceChildren.apply(el.cartList, rowGroups);
+    if (el.catalogOrderCartTitle) {
+      var qtySum = state.cart.reduce(function (s, it) {
+        return s + Number(it.qty || 0);
+      }, 0);
+      el.catalogOrderCartTitle.textContent = 'Keranjang Pesanan (' + qtySum + ')';
+    }
+    if (el.btnCatalogClearCart) {
+      el.btnCatalogClearCart.classList.toggle('hidden', state.cart.length === 0);
+    }
     renderCatalog();
     renderSummary();
   }
@@ -1948,6 +2289,7 @@
       }
 
       renderHeader();
+      applyLayoutMode(resolveEffectiveLayoutMode(), false);
       await refreshCatalog(el.searchInput.value);
       renderCart();
     } catch (err) {
@@ -2956,6 +3298,23 @@
     // Quick-Pick toggle (persisted)
     state.quickPickOpen = safeStorageGet(QUICK_PICK_STORAGE_KEY) === '1';
     syncQuickPickVisibility();
+    if (el.btnLayoutRetail) {
+      el.btnLayoutRetail.addEventListener('click', function () {
+        applyLayoutMode('retail', true);
+      });
+    }
+    if (el.btnLayoutCatalog) {
+      el.btnLayoutCatalog.addEventListener('click', function () {
+        applyLayoutMode('catalog', true);
+      });
+    }
+    if (el.btnCatalogClearCart) {
+      el.btnCatalogClearCart.addEventListener('click', function () {
+        state.cart = [];
+        state.discount = 0;
+        renderCart();
+      });
+    }
     if (el.btnToggleQuickPick) {
       el.btnToggleQuickPick.addEventListener('click', function () {
         state.quickPickOpen = !state.quickPickOpen;

@@ -26,6 +26,8 @@ import {
   ArrowUpCircle,
   BadgeCheck,
   Award,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import {
   DEFAULT_LOYALTY_PROGRAM,
@@ -45,6 +47,7 @@ import {
   MIN_STORE_SESSION_HOURS,
   SESSION_DURATION_PRESET_HOURS,
   STORE_SETTINGS_LIMITS,
+  type PosLayoutMode,
   type PrintMode,
   type ReceiptPaperWidth,
 } from '@/lib/store-settings-types';
@@ -263,6 +266,7 @@ export default function StoreSettingsTab({
   const [receiptFooter, setReceiptFooter] = useState(settings.receipt_footer);
   const [printMode, setPrintMode] = useState<PrintMode>(settings.print_mode);
   const [receiptPaperWidth, setReceiptPaperWidth] = useState<ReceiptPaperWidth>(settings.receipt_paper_width);
+  const [posLayoutMode, setPosLayoutMode] = useState<PosLayoutMode>(settings.pos_layout_mode);
   const [autoPrintReceipt, setAutoPrintReceipt] = useState(settings.auto_print_receipt);
   const [splitPaymentEnabled, setSplitPaymentEnabled] = useState(settings.split_payment_enabled);
   const [transferPaymentEnabled, setTransferPaymentEnabled] = useState(settings.transfer_payment_enabled);
@@ -508,6 +512,7 @@ export default function StoreSettingsTab({
     setReceiptFooter(settings.receipt_footer);
     setPrintMode(settings.print_mode);
     setReceiptPaperWidth(settings.receipt_paper_width);
+    setPosLayoutMode(settings.pos_layout_mode);
     setAutoPrintReceipt(settings.auto_print_receipt);
     setSplitPaymentEnabled(settings.split_payment_enabled);
     setTransferPaymentEnabled(settings.transfer_payment_enabled);
@@ -907,6 +912,7 @@ export default function StoreSettingsTab({
         receipt_footer: receiptFooter.trim(),
         print_mode: printMode,
         receipt_paper_width: receiptPaperWidth,
+        pos_layout_mode: posLayoutMode,
         auto_print_receipt: autoPrintReceipt,
         split_payment_enabled: splitPaymentEnabled,
         transfer_payment_enabled: transferPaymentEnabled,
@@ -967,6 +973,7 @@ export default function StoreSettingsTab({
     receiptFooter.trim() !== settings.receipt_footer ||
     printMode !== settings.print_mode ||
     receiptPaperWidth !== settings.receipt_paper_width ||
+    posLayoutMode !== settings.pos_layout_mode ||
     autoPrintReceipt !== settings.auto_print_receipt ||
     splitPaymentEnabled !== settings.split_payment_enabled ||
     transferPaymentEnabled !== settings.transfer_payment_enabled ||
@@ -1213,6 +1220,76 @@ export default function StoreSettingsTab({
                 className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-mono text-on-surface focus:border-primary outline-none transition-colors"
                 disabled={saving}
               />
+            </div>
+          </fieldset>
+
+          {/* Default Cashier Layout Mode Fieldset */}
+          <fieldset className="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 sm:p-5 flex flex-col gap-3">
+            <legend className="px-2 text-xs font-semibold text-on-surface flex items-center gap-1.5">
+              <LayoutGrid size={14} className="text-on-surface-variant" aria-hidden="true" />
+              Tipe tampilan kasir default
+            </legend>
+            <p className="text-[0.6875rem] text-on-surface-variant leading-relaxed">
+              Pilih tampilan utama saat kasir membuka halaman transaksi. Setiap perangkat tetap bisa berganti cepat lewat tombol <strong>Retail | Katalog</strong> di layar kasir.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Tipe tampilan kasir default">
+              <label
+                htmlFor="pos-layout-retail"
+                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                  posLayoutMode === 'retail'
+                    ? 'bg-primary-container/50 border-signal-teal text-on-surface'
+                    : 'bg-surface-dim border-outline-variant text-on-surface-variant hover:border-outline'
+                }`}
+              >
+                <input
+                  id="pos-layout-retail"
+                  type="radio"
+                  name="pos_layout_mode"
+                  value="retail"
+                  checked={posLayoutMode === 'retail'}
+                  onChange={() => { setPosLayoutMode('retail'); setSavedNotice(false); }}
+                  disabled={saving}
+                  className="mt-0.5 w-4 h-4 accent-primary cursor-pointer shrink-0"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-xs font-semibold text-on-surface inline-flex items-center gap-1.5">
+                    <List size={13} aria-hidden="true" />
+                    Retail / Kelontong
+                  </span>
+                  <span className="text-[0.6875rem] text-on-surface-variant leading-snug">
+                    Fokus scan barcode cepat &amp; tabel keranjang penuh. Cocok untuk toko kelontong, minimarket, dan grosir.
+                  </span>
+                </span>
+              </label>
+
+              <label
+                htmlFor="pos-layout-catalog"
+                className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                  posLayoutMode === 'catalog'
+                    ? 'bg-primary-container/50 border-signal-teal text-on-surface'
+                    : 'bg-surface-dim border-outline-variant text-on-surface-variant hover:border-outline'
+                }`}
+              >
+                <input
+                  id="pos-layout-catalog"
+                  type="radio"
+                  name="pos_layout_mode"
+                  value="catalog"
+                  checked={posLayoutMode === 'catalog'}
+                  onChange={() => { setPosLayoutMode('catalog'); setSavedNotice(false); }}
+                  disabled={saving}
+                  className="mt-0.5 w-4 h-4 accent-primary cursor-pointer shrink-0"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-xs font-semibold text-on-surface inline-flex items-center gap-1.5">
+                    <LayoutGrid size={13} aria-hidden="true" />
+                    Katalog Visual / F&amp;B
+                  </span>
+                  <span className="text-[0.6875rem] text-on-surface-variant leading-snug">
+                    Grid kartu foto produk 4:3 + filter kategori 1-tap. Cocok untuk kafe, restoran, bakery, dan butik.
+                  </span>
+                </span>
+              </label>
             </div>
           </fieldset>
 

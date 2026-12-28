@@ -187,6 +187,7 @@ test('per-device print overrides and camera platform detection work deterministi
   assert.deepEqual(normalized, {
     print_mode_override: 'bluetooth',
     paper_width_override: 80,
+    pos_layout_override: 'inherit',
     keep_screen_awake: false,
   });
 

@@ -2092,6 +2092,105 @@ dialog.velo-assistant-dialog[open] {
   }
 }
 
+/* ── Dual-Mode POS Visual Catalog Cards & Deterministic Monogram Fallbacks ── */
+.catalog-product-card {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container-lowest);
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.catalog-product-card:hover:not([data-unavailable="true"]) {
+  border-color: var(--outline);
+}
+
+.catalog-product-card[data-in-cart="true"] {
+  border-color: var(--signal-teal);
+  box-shadow: 0 0 0 1px var(--signal-teal);
+}
+
+.catalog-product-card[data-unavailable="true"] {
+  opacity: 0.72;
+}
+
+.catalog-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 216px;
+}
+
+.catalog-card-media {
+  position: relative;
+  inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--surface-container-low);
+}
+
+.catalog-card-media > img {
+  inline-size: 100%;
+  block-size: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+}
+
+.catalog-monogram-teal { background: #CCFBF1; color: #0F766E; }
+.catalog-monogram-sky { background: #E0F2FE; color: #0369A1; }
+.catalog-monogram-emerald { background: #D1FAE5; color: #047857; }
+.catalog-monogram-amber { background: #FEF3C7; color: #B45309; }
+.catalog-monogram-rose { background: #FFE4E6; color: #BE123C; }
+.catalog-monogram-violet { background: #EDE9FE; color: #6D28D9; }
+.catalog-monogram-indigo { background: #E0E7FF; color: #4338CA; }
+.catalog-monogram-orange { background: #FFEDD5; color: #C2410C; }
+
+.dark .catalog-monogram-teal { background: #133A39; color: #5EEAD4; }
+.dark .catalog-monogram-sky { background: #123142; color: #7DD3FC; }
+.dark .catalog-monogram-emerald { background: #11352A; color: #6EE7B7; }
+.dark .catalog-monogram-amber { background: #3B2B10; color: #FCD34D; }
+.dark .catalog-monogram-rose { background: #3F1922; color: #FDA4AF; }
+.dark .catalog-monogram-violet { background: #2D214A; color: #C4B5FD; }
+.dark .catalog-monogram-indigo { background: #1E274A; color: #A5B4FC; }
+.dark .catalog-monogram-orange { background: #3E2414; color: #FDBA74; }
+
+.pos-payment-desktop-slot--catalog {
+  inline-size: clamp(20rem, 36vw, 27rem);
+  max-inline-size: min(39vw, 456px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+@media (min-width: 1200px) {
+  .pos-payment-desktop-slot--catalog {
+    inline-size: clamp(21.5rem, 34vw, 27.5rem);
+  }
+}
+
+.pos-catalog-cart-card {
+  flex: 1 1 0%;
+  min-block-size: 9.5rem;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container-lowest);
+}
+
+.pos-catalog-payment-stack {
+  flex: 0 1 auto;
+  max-block-size: 62%;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* ── Ink-Safe Print Stylesheet for Reports, Accounting & POS Tables ── */
 @page {
   size: auto;

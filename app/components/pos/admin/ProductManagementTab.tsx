@@ -14,6 +14,12 @@ import { slugifyStoreName } from '@/lib/store-settings-types';
 import { jakartaDate } from '@/lib/date';
 import { extractApiError } from '@/lib/api/client';
 import { downloadServerFile } from '@/lib/download-file';
+import { refreshProductCache } from '@/lib/cache/product-cache';
+import { compressProductImage } from '@/lib/pos/compress-product-image';
+import {
+  getProductMonogram,
+  getProductMonogramTone,
+} from '@/lib/pos/catalog-monogram';
 import {
   detectDoubledBarcodeScan,
   findDuplicateBarcodeProduct,
@@ -255,6 +261,13 @@ export default function ProductManagementTab({
   // Expiry date state
   const [nearestExpiryDate, setNearestExpiryDate] = useState('');
 
+  // Optional product thumbnail state
+  const productImageFileRef = useRef<HTMLInputElement>(null);
+  const [productImageDraft, setProductImageDraft] = useState<string | null>(null);
+  const [productImageRemoved, setProductImageRemoved] = useState(false);
+  const [productImageBusy, setProductImageBusy] = useState(false);
+  const [productImageError, setProductImageError] = useState('');
+
   // Quick Restock modal state (explicit +Stok flow with preview, description & Enter confirmation)
   const [restockTarget, setRestockTarget] = useState<Product | null>(null);
   const [restockQtyStr, setRestockQtyStr] = useState('');
@@ -327,6 +340,9 @@ export default function ProductManagementTab({
     setConsignmentSupplierName('');
     setConsignmentCostShare('');
     setNearestExpiryDate('');
+    setProductImageDraft(null);
+    setProductImageRemoved(false);
+    setProductImageError('');
     setFormError('');
     setFieldWarnings({});
     setShowForm(true);
@@ -346,6 +362,9 @@ export default function ProductManagementTab({
     setConsignmentSupplierName(prod.consignment_supplier_name || '');
     setConsignmentCostShare(prod.consignment_cost_share ? Math.round(Number(prod.consignment_cost_share)).toString() : '');
     setNearestExpiryDate(prod.nearest_expiry_date ? prod.nearest_expiry_date.substring(0, 10) : '');
+    setProductImageDraft(null);
+    setProductImageRemoved(false);
+    setProductImageError('');
     setFormError('');
     setFieldWarnings({});
     setShowForm(true);
@@ -735,9 +754,41 @@ export default function ProductManagementTab({
       });
 
       if (res.ok) {
-        onToast(editingProduct ? 'Produk berhasil diperbarui.' : 'Produk berhasil ditambahkan.', 'success');
+        const savedProduct = (await res.json().catch(() => null)) as { id?: string } | null;
+        const targetId = savedProduct?.id || editingProduct?.id;
+        let imageNotice = '';
+
+        if (targetId && productImageDraft) {
+          try {
+            const imgRes = await fetch(`/api/products/${targetId}/image`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image_data: productImageDraft }),
+            });
+            if (!imgRes.ok) {
+              imageNotice = ' (foto produk gagal disimpan)';
+            }
+          } catch {
+            imageNotice = ' (foto produk gagal diunggah)';
+          }
+        } else if (targetId && editingProduct?.has_image && productImageRemoved) {
+          try {
+            await fetch(`/api/products/${targetId}/image`, { method: 'DELETE' });
+          } catch {
+            imageNotice = ' (gagal menghapus foto lama)';
+          }
+        }
+
+        onToast(
+          `${editingProduct ? 'Produk berhasil diperbarui' : 'Produk berhasil ditambahkan'}${imageNotice}.`,
+          imageNotice ? 'error' : 'success'
+        );
         setShowForm(false);
         setEditingProduct(null);
+        setProductImageDraft(null);
+        setProductImageRemoved(false);
+        setProductImageError('');
+        void refreshProductCache(true);
         fetchProducts(searchQuery);
       } else {
         const errData = await res.json().catch(() => null);
@@ -1018,6 +1069,8 @@ export default function ProductManagementTab({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
+              id="products-filter-category"
+              name="category_filter"
               aria-label="Filter kategori produk"
               value={categoryFilter}
               onChange={e => {
@@ -1032,6 +1085,8 @@ export default function ProductManagementTab({
               ))}
             </select>
             <select
+              id="products-filter-status"
+              name="status_filter"
               aria-label="Filter status produk"
               value={statusFilter}
               onChange={e => {
@@ -1221,8 +1276,28 @@ export default function ProductManagementTab({
                       <div className="max-w-[7.25rem] truncate" title={prod.barcode}>{prod.barcode}</div>
                     </td>
                     <td className="py-2.5 px-2 font-medium">
-                      <div className="flex flex-col gap-1 text-left max-w-[13.5rem] xl:max-w-[16rem]">
-                        <span className="font-semibold text-xs xl:text-sm text-on-surface line-clamp-2 break-words" title={prod.name}>{prod.name}</span>
+                      <div className="flex items-start gap-2.5 max-w-[15rem] xl:max-w-[17.5rem]">
+                        {prod.has_image && prod.image_version ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={`/api/products/${prod.id}/image?v=${encodeURIComponent(prod.image_version)}`}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            width={36}
+                            height={27}
+                            className="w-9 h-[27px] rounded object-cover border border-outline-variant shrink-0 mt-0.5 bg-surface-container-low"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={`w-9 h-[27px] rounded flex items-center justify-center text-[0.625rem] font-bold shrink-0 mt-0.5 select-none ${getProductMonogramTone(prod.category || prod.name)}`}
+                          >
+                            {getProductMonogram(prod.name)}
+                          </span>
+                        )}
+                        <div className="flex flex-col gap-1 text-left min-w-0 flex-1">
+                          <span className="font-semibold text-xs xl:text-sm text-on-surface line-clamp-2 break-words" title={prod.name}>{prod.name}</span>
                         {prod.is_consignment && (
                           <span
                             className="text-[0.6875rem] bg-warning-container text-on-warning-container border border-warning/25 px-1.5 py-0.5 rounded w-fit max-w-[13rem] truncate leading-tight font-medium"
@@ -1262,6 +1337,7 @@ export default function ProductManagementTab({
                             </span>
                           );
                         })()}
+                        </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-2 text-xs text-on-surface-variant">
@@ -1422,6 +1498,8 @@ export default function ProductManagementTab({
             Menampilkan {pageStart + 1}–{Math.min(pageStart + visibleProducts.length, filteredProducts.length)} dari {filteredProducts.length} produk
           </span>
           <select
+            id="products-page-size"
+            name="page_size"
             aria-label="Jumlah produk per halaman"
             value={pageSize}
             onChange={e => {
@@ -1760,6 +1838,105 @@ export default function ProductManagementTab({
               className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 text-on-surface text-sm focus:border-signal-teal outline-none transition-colors"
               disabled={saving}
             />
+          </div>
+
+          {/* Row 6: Optional Product Thumbnail (WebP/JPEG <= 60 KB) */}
+          <div className="flex flex-col gap-2 p-3.5 bg-surface-container-low rounded-xl border border-outline-variant">
+            <span className="text-xs font-semibold text-on-surface">
+              Foto Produk (Opsional)
+            </span>
+            <p className="text-[0.6875rem] text-on-surface-variant">
+              Tampil pada mode kasir Katalog Visual (4:3). Otomatis dikompres ke WebP/JPG maks. 60 KB.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              {(() => {
+                const activePreviewUrl = productImageDraft
+                  ? productImageDraft
+                  : !productImageRemoved && editingProduct?.has_image && editingProduct.image_version
+                    ? `/api/products/${editingProduct.id}/image?v=${encodeURIComponent(editingProduct.image_version)}`
+                    : null;
+                return (
+                  <div className="w-24 aspect-[4/3] rounded-lg overflow-hidden border border-outline-variant bg-surface-container shrink-0 flex items-center justify-center">
+                    {activePreviewUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={activePreviewUrl}
+                        alt="Pratinjau foto produk"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span
+                        className={`w-full h-full flex items-center justify-center font-heading text-lg font-bold select-none ${getProductMonogramTone(category || name)}`}
+                      >
+                        {getProductMonogram(name || 'Produk')}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={productImageFileRef}
+                  id="product-modal-image-file"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={async e => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setProductImageBusy(true);
+                    setProductImageError('');
+                    try {
+                      const compressed = await compressProductImage(file);
+                      setProductImageDraft(compressed.dataUrl);
+                      setProductImageRemoved(false);
+                    } catch (err) {
+                      setProductImageError(err instanceof Error ? err.message : 'Gagal memproses foto produk.');
+                    } finally {
+                      setProductImageBusy(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={saving || productImageBusy}
+                  onClick={() => productImageFileRef.current?.click()}
+                  className="px-3 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-xs font-semibold text-on-surface inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {productImageBusy ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {productImageDraft || (!productImageRemoved && editingProduct?.has_image)
+                      ? 'Ganti Foto'
+                      : 'Pilih Foto'}
+                  </span>
+                </button>
+                {(productImageDraft || (!productImageRemoved && editingProduct?.has_image)) && (
+                  <button
+                    type="button"
+                    disabled={saving || productImageBusy}
+                    onClick={() => {
+                      setProductImageDraft(null);
+                      setProductImageRemoved(true);
+                      setProductImageError('');
+                    }}
+                    className="px-3 py-2 rounded-lg bg-error-container/60 hover:bg-error-container text-on-error-container border border-error/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>Hapus Foto</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            {productImageError && (
+              <p role="alert" className="text-[11px] text-error font-medium">
+                {productImageError}
+              </p>
+            )}
           </div>
 
           {/* Consignment Section */}

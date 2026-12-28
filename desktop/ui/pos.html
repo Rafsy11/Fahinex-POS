@@ -289,6 +289,15 @@
               <button type="button" id="btn-clear-cart" class="toolbar-btn hidden" title="Kosongkan keranjang">
                 <span>Kosongkan</span>
               </button>
+
+              <div class="layout-mode-toggle" role="group" aria-label="Mode tampilan kasir">
+                <button type="button" id="btn-layout-retail" class="layout-mode-btn" aria-pressed="true" title="Mode Retail / Tabel Barcode">
+                  <span>Retail</span>
+                </button>
+                <button type="button" id="btn-layout-catalog" class="layout-mode-btn" aria-pressed="false" title="Mode Katalog Visual / F&amp;B">
+                  <span>Katalog</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -341,11 +350,29 @@
           </div>
         </section>
 
+        <!-- Full Visual Catalog View (Active in Katalog Mode) -->
+        <section id="catalog-view-panel" class="catalog-view-panel hidden" aria-label="Grid Katalog Visual">
+          <div class="catalog-view-bar">
+            <div id="catalog-view-categories" class="quick-pick-cats"></div>
+            <span id="catalog-view-meta" class="mono catalog-view-meta">0 produk</span>
+          </div>
+          <div id="catalog-view-grid" class="catalog-view-grid"></div>
+        </section>
+
         <!-- Cart Item Rows -->
         <div id="cart-list" role="region" aria-label="Daftar Barang Kasir"></div>
       </section>
 
-      <!-- Right Pane: Pure PaymentPanel (Matches Online PaymentPanel.tsx) -->
+      <!-- Right Pane: Compact Order Cart (Katalog Mode) + PaymentPanel -->
+      <div id="pos-right-column" class="pos-right-column">
+        <section id="catalog-order-cart" class="catalog-order-cart hidden" aria-label="Keranjang Pesanan">
+          <div class="catalog-order-cart-head">
+            <span id="catalog-order-cart-title">Keranjang Pesanan (0)</span>
+            <button type="button" id="btn-catalog-clear-cart" class="catalog-clear-link hidden">Kosongkan</button>
+          </div>
+          <div id="catalog-order-cart-body" class="catalog-order-cart-body"></div>
+        </section>
+
       <aside id="payment-panel-sidebar" aria-label="Panel Pembayaran Tunai">
         <div id="payment-panel-container">
           <!-- Hero Total -->
@@ -441,6 +468,7 @@
           </button>
         </div>
       </aside>
+      </div>
     </main>
 
     <!-- Bottom 36px Shortcut Footer (Matches Online AppShell) -->

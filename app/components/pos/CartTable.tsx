@@ -1,8 +1,9 @@
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import React, { useState, useCallback, useEffect, useMemo, useRef, useId } from 'react';
-import { X, ScanBarcode, Plus, Minus, Trash2, AlertCircle, AlertTriangle, Camera, LayoutGrid, PauseCircle, Clock, Tag, ChevronDown, PackageCheck } from 'lucide-react';
+import { X, ScanBarcode, Plus, Minus, Trash2, AlertCircle, AlertTriangle, Camera, LayoutGrid, List, PauseCircle, Clock, Tag, ChevronDown, PackageCheck } from 'lucide-react';
 import type { CartItem } from '@/types/pos';
 import type { HeldCart } from '@/lib/pos/held-carts';
+import type { PosLayoutMode } from '@/lib/store-settings-types';
 import { resolveProductStock } from '@/lib/pos/cart-stock';
 import {
   getAllCachedProducts,
@@ -95,6 +96,8 @@ function CartQtyInput({
 export default function CartTable({
   items,
   heldCarts = [],
+  layoutMode = 'retail',
+  onLayoutModeChange,
   onHoldCart,
   onRestoreHeldCart,
   onDeleteHeldCart,
@@ -108,6 +111,8 @@ export default function CartTable({
 }: {
   items: CartItem[];
   heldCarts?: HeldCart[];
+  layoutMode?: PosLayoutMode;
+  onLayoutModeChange?: (nextMode: PosLayoutMode) => void;
   onHoldCart?: () => void;
   onRestoreHeldCart?: (id: string) => void;
   onDeleteHeldCart?: (id: string) => void;
@@ -672,6 +677,44 @@ export default function CartTable({
                   <Trash2 size={13} aria-hidden="true" />
                   <span>Hapus ({selectedCartIds.length})</span>
                 </button>
+              )}
+              {onLayoutModeChange && (
+                <div
+                  role="group"
+                  aria-label="Mode tampilan kasir"
+                  className="inline-flex items-center p-0.5 rounded-lg border border-outline-variant bg-surface-container-low shrink-0 col-span-2 sm:col-span-1 justify-self-end"
+                >
+                  <button
+                    id="btn-layout-mode-retail"
+                    type="button"
+                    aria-pressed={layoutMode === 'retail'}
+                    onClick={() => onLayoutModeChange('retail')}
+                    title="Mode Retail / Tabel Barcode"
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md inline-flex items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors ${
+                      layoutMode === 'retail'
+                        ? 'bg-primary text-on-primary'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <List size={13} aria-hidden="true" />
+                    <span>Retail</span>
+                  </button>
+                  <button
+                    id="btn-layout-mode-catalog"
+                    type="button"
+                    aria-pressed={layoutMode === 'catalog'}
+                    onClick={() => onLayoutModeChange('catalog')}
+                    title="Mode Katalog Visual / F&B"
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md inline-flex items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors ${
+                      layoutMode === 'catalog'
+                        ? 'bg-primary text-on-primary'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <LayoutGrid size={13} aria-hidden="true" />
+                    <span>Katalog</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

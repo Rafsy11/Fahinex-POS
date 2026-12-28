@@ -7,6 +7,8 @@ export type AuditAction =
   | "logout"
   | "product_create"
   | "product_update"
+  | "product_image_update"
+  | "product_image_delete"
   | "product_delete"
   | "sale_create"
   | "sale_cancel"

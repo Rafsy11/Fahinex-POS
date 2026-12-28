@@ -26,6 +26,7 @@ use outbox::{
 };
 use pos_core::kiosk_pin::{KioskPinManager, KioskPinStatus};
 use pos_core::logging::{LogDiagnostics, RotatingFileLogger};
+use pos_core::thumbnails::ThumbnailStore;
 use pos_hardware::{
     BarcodeDeviceInfo, BarcodeListenerHandle, CustomerDisplayPayload, ScaleReading,
 };
@@ -81,6 +82,7 @@ const DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS: &[&str] = &[
     "allow-offline-search-products",
     "allow-offline-lookup-barcode",
     "allow-offline-get-products-by-ids",
+    "allow-offline-get-product-thumbnails",
     "allow-offline-checkout-cash",
     "allow-offline-get-local-daily-report",
     "allow-offline-sync-login",
@@ -131,6 +133,7 @@ pub(crate) struct AppState {
     pub(crate) outbox: OutboxStore,
     pub(crate) catalog: OfflineCatalogStore,
     pub(crate) sync: OfflineSyncEngine,
+    pub(crate) thumbnails: ThumbnailStore,
     pub(crate) kiosk_pin: KioskPinManager,
     pub(crate) logger: RotatingFileLogger,
     pub(crate) barcode_listener: Mutex<Option<BarcodeListenerHandle>>,
@@ -1561,6 +1564,28 @@ async fn offline_lookup_barcode(
         .map_err(|err| format!("Task offline_lookup_barcode gagal: {err}"))?
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ThumbnailRequestItem {
+    product_id: String,
+    image_version: String,
+}
+
+#[tauri::command]
+async fn offline_get_product_thumbnails(
+    scope_key: String,
+    items: Vec<ThumbnailRequestItem>,
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let store = state.thumbnails.clone();
+    let pairs: Vec<(String, String)> = items
+        .into_iter()
+        .map(|it| (it.product_id, it.image_version))
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || store.get_data_urls(&scope_key, &pairs))
+        .await
+        .map_err(|err| format!("Task offline_get_product_thumbnails gagal: {err}"))?
+}
+
 #[tauri::command]
 async fn offline_get_products_by_ids(
     scope_key: String,
@@ -2238,7 +2263,9 @@ pub fn run() {
             }
 
             let catalog = OfflineCatalogStore::new(db.clone(), outbox.clone());
-            let sync = OfflineSyncEngine::new(catalog.clone(), session_path);
+            let thumbnails = ThumbnailStore::new(data_dir.join("thumbs"));
+            let sync = OfflineSyncEngine::new(catalog.clone(), session_path)
+                .with_thumbnails(thumbnails.clone());
             let kiosk_pin = KioskPinManager::new(sync.vault().clone());
             let pin_configured = is_pin_configured_safe(
                 &kiosk_pin,
@@ -2256,6 +2283,7 @@ pub fn run() {
                 outbox,
                 catalog,
                 sync,
+                thumbnails,
                 kiosk_pin,
                 logger: logger.clone(),
                 barcode_listener: Mutex::new(None),
@@ -2417,6 +2445,7 @@ pub fn run() {
             offline_search_products,
             offline_lookup_barcode,
             offline_get_products_by_ids,
+            offline_get_product_thumbnails,
             offline_checkout_cash,
             offline_get_local_daily_report,
             offline_sync_login,

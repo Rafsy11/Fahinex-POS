@@ -9,5 +9,6 @@ pub mod pricing;
 pub mod printer;
 pub mod sqlite_wal;
 pub mod system;
+pub mod thumbnails;
 pub mod updater_config;
 pub mod vault;

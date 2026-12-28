@@ -107,6 +107,8 @@ pub struct LocalProductInput {
     #[serde(default)]
     pub active_discount: Option<ProductDiscountDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
@@ -613,8 +615,8 @@ impl OfflineCatalogStore {
                     "INSERT INTO local_products (
                         scope_key, id, barcode, name, category, unit, sell_price,
                         stock_qty, auto_convert_stock, effective_stock,
-                        pricing_tiers_json, active_discount_json, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        pricing_tiers_json, active_discount_json, updated_at, image_version
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 )
                 .map_err(|err| format!("Gagal menyiapkan insert produk lokal: {err}"))?;
 
@@ -663,6 +665,11 @@ impl OfflineCatalogStore {
                     pricing_tiers_json,
                     active_discount_json,
                     updated_at,
+                    product
+                        .image_version
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
                 ])
                 .map_err(|err| format!("Gagal menyimpan produk lokal '{}': {err}", product.name))?;
             }
@@ -845,7 +852,7 @@ impl OfflineCatalogStore {
                 let mut stmt = conn.prepare(
                     "SELECT id, barcode, name, category, unit, sell_price, stock_qty,
                             auto_convert_stock, effective_stock, pricing_tiers_json,
-                            active_discount_json, updated_at
+                            active_discount_json, updated_at, image_version
                      FROM local_products
                      WHERE scope_key = ?1
                      ORDER BY name ASC
@@ -859,7 +866,7 @@ impl OfflineCatalogStore {
                 let mut stmt = conn.prepare(
                     "SELECT id, barcode, name, category, unit, sell_price, stock_qty,
                             auto_convert_stock, effective_stock, pricing_tiers_json,
-                            active_discount_json, updated_at
+                            active_discount_json, updated_at, image_version
                      FROM local_products
                      WHERE scope_key = ?1
                        AND (LOWER(name) LIKE ?2 ESCAPE '\\' OR LOWER(barcode) LIKE ?2 ESCAPE '\\')
@@ -891,7 +898,7 @@ impl OfflineCatalogStore {
             conn.query_row(
                 "SELECT id, barcode, name, category, unit, sell_price, stock_qty,
                         auto_convert_stock, effective_stock, pricing_tiers_json,
-                        active_discount_json, updated_at
+                        active_discount_json, updated_at, image_version
                  FROM local_products
                  WHERE scope_key = ?1 AND TRIM(barcode) = ?2
                  LIMIT 1",
@@ -923,7 +930,7 @@ impl OfflineCatalogStore {
             let mut stmt = conn.prepare(
                 "SELECT id, barcode, name, category, unit, sell_price, stock_qty,
                         auto_convert_stock, effective_stock, pricing_tiers_json,
-                        active_discount_json, updated_at
+                        active_discount_json, updated_at, image_version
                  FROM local_products
                  WHERE scope_key = ?1 AND id = ?2
                  LIMIT 1",
@@ -1723,6 +1730,7 @@ fn row_to_product(row: &Row<'_>) -> rusqlite::Result<LocalProductRecord> {
         effective_stock: row.get(8)?,
         pricing_tiers,
         active_discount,
+        image_version: row.get(12)?,
         updated_at: row.get(11)?,
     })
 }
@@ -1822,6 +1830,7 @@ mod tests {
                 name: "Grosir 3+".to_string(),
             }],
             active_discount: None,
+            image_version: None,
             updated_at: None,
         }
     }

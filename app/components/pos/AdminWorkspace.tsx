@@ -112,6 +112,8 @@ export interface Product {
   sell_price: string;
   stock_qty: string;
   reorder_threshold: string;
+  has_image?: boolean;
+  image_version?: string | null;
   pricing_tiers?: {
     id: string;
     product_id: string;
