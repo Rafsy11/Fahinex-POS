@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Toaster, toast } from '@/components/ui/toast';
+import { extractApiError } from '@/lib/api/client';
 import {
   DEFAULT_TOAST_DURATION_MS,
   MAX_DEFERRED_TOASTS,
@@ -214,7 +215,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const showToast = useCallback(
     (msg: string, type: ToastType = 'info', options?: ShowToastOptions): string => {
-      const normalizedMsg = msg.trim();
+      const rawMsg =
+        typeof msg === 'string'
+          ? msg
+          : extractApiError(msg, '').message;
+      const normalizedMsg = rawMsg.trim();
       if (!normalizedMsg) return '';
 
       const title = options?.title?.trim() || undefined;

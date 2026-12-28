@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
       invalidCount++;
       continue;
     }
-    deduped.set(valid.barcode, valid);
+    deduped.set(valid.barcode.trim().toLowerCase(), valid);
   }
 
   if (deduped.size === 0) {
@@ -80,7 +80,7 @@ export async function POST(req: NextRequest) {
   }
 
   const allRows = Array.from(deduped.values());
-  const allBarcodes = allRows.map(r => r.barcode);
+  const allBarcodesLower = allRows.map(r => r.barcode.trim().toLowerCase());
 
   const client = await db.connect();
   let inTx = false;
@@ -91,21 +91,21 @@ export async function POST(req: NextRequest) {
 
     await client.query(`SELECT set_config('app.price_change_source', 'bulk_update', true)`);
 
-    // 1. Batch-lock existing products by barcode
+    // 1. Batch-lock existing products by normalized lowercase barcode
     const existingRes = await client.query(
-      'SELECT id, barcode, stock_qty FROM warung.products WHERE barcode = ANY($1::text[]) ORDER BY id ASC FOR UPDATE',
-      [allBarcodes]
+      'SELECT id, barcode, stock_qty FROM warung.products WHERE LOWER(BTRIM(barcode)) = ANY($1::text[]) ORDER BY id ASC FOR UPDATE',
+      [allBarcodesLower]
     );
     const existingMap = new Map<string, { id: string; stock_qty: number }>();
     for (const row of existingRes.rows as Array<{ id: string; barcode: string; stock_qty: string | number }>) {
-      existingMap.set(row.barcode, { id: row.id, stock_qty: Number(row.stock_qty) || 0 });
+      existingMap.set(row.barcode.trim().toLowerCase(), { id: row.id, stock_qty: Number(row.stock_qty) || 0 });
     }
 
     const toUpdate: Array<CsvProductRow & { id: string; prev_stock: number }> = [];
     const toInsert: CsvProductRow[] = [];
 
     for (const row of allRows) {
-      const existing = existingMap.get(row.barcode);
+      const existing = existingMap.get(row.barcode.trim().toLowerCase());
       if (existing) {
         toUpdate.push({ ...row, id: existing.id, prev_stock: existing.stock_qty });
       } else {

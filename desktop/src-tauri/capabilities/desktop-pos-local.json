@@ -8,7 +8,6 @@
     "allow-set-autostart-enabled",
     "allow-set-kiosk-pin",
     "allow-clear-kiosk-pin",
-    "allow-exit-app-with-pin",
     "allow-get-log-diagnostics"
   ]
 }

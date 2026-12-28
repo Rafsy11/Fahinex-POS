@@ -912,10 +912,14 @@
         invoke('get_kiosk_state').catch(function () {
           return null;
         }),
+        invoke('get_secondary_display_open').catch(function () {
+          return false;
+        }),
       ]);
       var profile = results[0];
       var config = results[1];
       var kiosk = results[2];
+      secondaryDisplayOpen = Boolean(results[3]);
       applyProfile(profile);
       applyConfigToForm(config);
       if (kiosk) applyKioskState(kiosk);
@@ -927,6 +931,17 @@
         setStatus('Siap mengatur koneksi server, printer, kiosk, dan updater.', 'info', 'SETUP');
         void refreshBarcodeDevices();
         void refreshLogDiagnostics();
+        if (config.auto_update_enabled !== false && navigator.onLine !== false) {
+          void invoke('check_app_update')
+            .then(function (upd) {
+              if (upd && upd.available && el.updateStatus) {
+                el.updateStatus.textContent =
+                  'Pembaruan tersedia: v' + (upd.version || 'baru') + '.';
+                if (el.btnInstallUpdate) el.btnInstallUpdate.disabled = false;
+              }
+            })
+            .catch(function () {});
+        }
       }
     } catch (err) {
       setStatus('Gagal memuat konfigurasi desktop: ' + String(err), 'error', 'INIT');

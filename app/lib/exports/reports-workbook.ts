@@ -38,6 +38,7 @@ export interface DailyReportTransactionRecord {
   payment_method: string;
   subtotal: number;
   discount: number;
+  loyalty_reward_discount?: number;
   total_amount: number;
   status: string;
 }

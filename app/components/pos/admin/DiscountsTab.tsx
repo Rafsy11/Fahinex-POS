@@ -23,6 +23,7 @@ import {
   stripNonDigits,
 } from '@/lib/format-currency-input';
 import ModalDialog from '@/components/ui/ModalDialog';
+import { jakartaDate } from '@/lib/date';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ProductSearchCombobox from '@/components/ui/ProductSearchCombobox';
 
@@ -50,7 +51,7 @@ function toDateInputValue(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toISOString().slice(0, 10);
+  return jakartaDate(d);
 }
 
 function formatValidityShort(startsAt?: string | null, expiresAt?: string | null): string {
@@ -161,8 +162,8 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
     }
     const start = new Date();
     const end = new Date(start.getTime() + days * 86_400_000);
-    setDiscountStartsDate(start.toISOString().slice(0, 10));
-    setDiscountExpiresDate(end.toISOString().slice(0, 10));
+    setDiscountStartsDate(jakartaDate(start));
+    setDiscountExpiresDate(jakartaDate(end));
   };
 
   const handleOpenAddDiscountForm = () => {

@@ -3,6 +3,7 @@
 import React, { useState, useCallback } from 'react';
 import { Loader2, XCircle, CheckCircle, Smartphone, Banknote, AlertCircle, QrCode } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import { extractApiError } from '@/lib/api/client';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 
 type QrisPaymentModalProps = {
@@ -47,7 +48,11 @@ export default function QrisPaymentModal({
         onSuccess();
       } else {
         const data = await res.json().catch(() => ({}));
-        setErrorMsg(data.details || data.error || 'Gagal mengonfirmasi pembayaran.');
+        setErrorMsg(
+          typeof data?.details === 'string' && data.details
+            ? data.details
+            : extractApiError(data, 'Gagal mengonfirmasi pembayaran.').message
+        );
         setConfirming(false);
       }
     } catch {
@@ -71,7 +76,11 @@ export default function QrisPaymentModal({
         onCancel();
       } else {
         const data = await res.json().catch(() => ({}));
-        setErrorMsg(data.details || data.error || 'Gagal membatalkan transaksi.');
+        setErrorMsg(
+          typeof data?.details === 'string' && data.details
+            ? data.details
+            : extractApiError(data, 'Gagal membatalkan transaksi.').message
+        );
         setCancelling(false);
       }
     } catch {

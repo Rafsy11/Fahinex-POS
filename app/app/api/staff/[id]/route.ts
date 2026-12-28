@@ -4,6 +4,8 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { validateStaffPassword, validateStaffUpdateInput, type ManageableStaffRole } from '@/lib/staff-validation';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { withTenantTransaction } from '@/lib/transaction';
+import { apiError } from '@/lib/api/response';
+import { getPlanLimits } from '@/lib/saas/plans';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -109,6 +111,31 @@ export async function PATCH(
         }
       }
 
+      if (!currentRow.is_active && patch.is_active === true) {
+        const tenantRes = await client.query<{ plan_tier: string }>(
+          'SELECT plan_tier FROM core.tenants WHERE id = $1 FOR UPDATE',
+          [tenantContext.tenantId]
+        );
+        const planTier = tenantRes.rows[0]?.plan_tier ?? 'starter';
+        const limits = getPlanLimits(planTier);
+        const staffCountRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt
+           FROM core.tenant_memberships
+           WHERE tenant_id = $1 AND is_active = true`,
+          [tenantContext.tenantId]
+        );
+        const activeStaffCount = Number(staffCountRes.rows[0]?.cnt ?? 0);
+        if (activeStaffCount >= limits.maxStaff) {
+          return {
+            kind: 'quota_exceeded' as const,
+            planTier,
+            planLabel: limits.label,
+            currentCount: activeStaffCount,
+            maxAllowed: limits.maxStaff,
+          };
+        }
+      }
+
       const outletChanged =
         patch.outlet_id !== undefined && patch.outlet_id !== currentRow.outlet_id;
       const roleChanged = patch.role !== undefined && patch.role !== currentRow.role;
@@ -118,6 +145,17 @@ export async function PATCH(
         outletChanged ||
         patch.is_active === false;
 
+      const otherMembershipsRes = await client.query<{ active_cnt: number; total_cnt: number }>(
+        `SELECT
+           COUNT(*) FILTER (WHERE is_active = true)::int AS active_cnt,
+           COUNT(*)::int AS total_cnt
+         FROM core.tenant_memberships
+         WHERE user_id = $1 AND tenant_id <> $2`,
+        [id, tenantContext.tenantId]
+      );
+      const otherActiveMemberships = Number(otherMembershipsRes.rows[0]?.active_cnt ?? 0);
+      const otherTotalMemberships = Number(otherMembershipsRes.rows[0]?.total_cnt ?? 0);
+
       const userSetClauses: string[] = [];
       const userValues: unknown[] = [];
 
@@ -125,11 +163,11 @@ export async function PATCH(
         userValues.push(patch.full_name);
         userSetClauses.push(`full_name = $${userValues.length}`);
       }
-      if (patch.role !== undefined) {
+      if (patch.role !== undefined && otherTotalMemberships === 0) {
         userValues.push(patch.role);
         userSetClauses.push(`role = $${userValues.length}`);
       }
-      if (patch.is_active !== undefined) {
+      if (patch.is_active !== undefined && (patch.is_active === true || otherActiveMemberships === 0)) {
         userValues.push(patch.is_active);
         userSetClauses.push(`is_active = $${userValues.length}`);
       }
@@ -215,6 +253,19 @@ export async function PATCH(
     }
     if (txResult.kind === 'validation_error') {
       return NextResponse.json({ error: txResult.error }, { status: 400 });
+    }
+    if (txResult.kind === 'quota_exceeded') {
+      return apiError(
+        'plan_limit_reached',
+        `Batas karyawan paket ${txResult.planLabel} (${txResult.maxAllowed} karyawan) telah tercapai. Upgrade paket untuk mengaktifkan karyawan.`,
+        403,
+        {
+          resource: 'staff',
+          plan_tier: txResult.planTier,
+          current: txResult.currentCount,
+          max: txResult.maxAllowed,
+        }
+      );
     }
 
     await logAudit({

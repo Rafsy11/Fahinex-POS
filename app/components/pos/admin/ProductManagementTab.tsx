@@ -471,7 +471,7 @@ export default function ProductManagementTab({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(data.error || 'Gagal mengimpor CSV produk.', 'error');
+        onToast(extractApiError(data, 'Gagal mengimpor CSV produk.').message, 'error');
         return;
       }
       onToast(

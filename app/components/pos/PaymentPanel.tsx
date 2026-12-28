@@ -29,6 +29,7 @@ type PaymentPanelProps = {
   onToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
   isMobileDrawer?: boolean;
   onCloseMobileDrawer?: () => void;
+  shortcutsEnabled?: boolean;
 };
 
 
@@ -65,6 +66,7 @@ export default function PaymentPanel({
   onToast,
   isMobileDrawer,
   onCloseMobileDrawer,
+  shortcutsEnabled = true,
 }: PaymentPanelProps) {
 
   const { settings: storeSettings } = useStoreSettings();
@@ -121,11 +123,11 @@ export default function PaymentPanel({
 
   const change   = received - grandTotal;
 
-  const canPay   = grandTotal > 0 && !paying && (
-    (!isOffline && method === 'QRIS') ||
-    (!isOffline && method === 'TRANSFER' && transferEnabled) ||
+  const canPay = warungTotal > 0 && !paying && (
+    (!isOffline && method === 'QRIS' && (qrisReceived === 0 || qrisReceived >= grandTotal)) ||
+    (!isOffline && method === 'TRANSFER' && transferEnabled && grandTotal > 0) ||
     (method === 'CASH' && received >= grandTotal) ||
-    (!isOffline && method === 'SPLIT' && splitEnabled && splitCashAmount > 0 && splitQrisAmount > 0 && (splitCashAmount + splitQrisAmount) === grandTotal)
+    (!isOffline && method === 'SPLIT' && splitEnabled && grandTotal > 0 && splitCashAmount > 0 && splitQrisAmount > 0 && (splitCashAmount + splitQrisAmount) === grandTotal)
   );
   const presets  = useMemo(() => quickCashOptions(grandTotal), [grandTotal]);
 
@@ -181,33 +183,44 @@ export default function PaymentPanel({
 
   // Listen to Enter key for quick payment submission
   useEffect(() => {
+    if (!shortcutsEnabled) return;
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.key !== 'Enter' || e.isComposing) return;
       if (!canPay) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
 
-      const activeElement = document.activeElement;
-      if (activeElement && activeElement.tagName === 'INPUT') {
-        const isReceivedInput = activeElement.getAttribute('data-received-input') === 'true';
-        if (e.key === 'Enter' && isReceivedInput) {
-          if (e.isComposing) return;
-          e.preventDefault();
-          handlePay();
+      const activeElement = document.activeElement as HTMLElement | null;
+      if (activeElement) {
+        const tag = activeElement.tagName;
+        if (tag === 'INPUT') {
+          if (activeElement.getAttribute('data-received-input') === 'true') {
+            e.preventDefault();
+            handlePay();
+          }
+          return;
         }
-        return;
+        if (
+          tag === 'BUTTON' ||
+          tag === 'SELECT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'A' ||
+          tag === 'SUMMARY' ||
+          activeElement.isContentEditable
+        ) {
+          return;
+        }
       }
 
-      if (e.key === 'Enter') {
-        if (e.isComposing) return;
-        e.preventDefault();
-        handlePay();
-      }
+      e.preventDefault();
+      handlePay();
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [canPay, handlePay]);
+  }, [shortcutsEnabled, canPay, handlePay]);
 
   useEffect(() => {
+    if (!shortcutsEnabled) return;
     const onSelectCash = () => {
       setMethod('CASH');
       setTimeout(() => {
@@ -243,7 +256,7 @@ export default function PaymentPanel({
       }
     };
     const onExactCash = () => {
-      if (grandTotal <= 0 || paying) return;
+      if (warungTotal <= 0 || paying) return;
       setMethod('CASH');
       setReceived(grandTotal);
       onPay('CASH', grandTotal);
@@ -266,7 +279,7 @@ export default function PaymentPanel({
       window.removeEventListener('hotkey-trigger-pay', onTriggerPay);
       window.removeEventListener('hotkey-pay-exact-cash', onExactCash);
     };
-  }, [method, canPay, handlePay, grandTotal, paying, onPay, splitEnabled, transferEnabled]);
+  }, [shortcutsEnabled, method, canPay, handlePay, warungTotal, grandTotal, paying, onPay, splitEnabled, transferEnabled]);
 
   const panelContent = (
     <aside id="payment-panel-sidebar" aria-label="Panel Pembayaran dan Kasir" className={`w-full shrink-0 flex flex-col ${isMobileDrawer ? '' : 'h-full overflow-hidden border border-outline-variant p-3 sm:p-4 rounded-xl'} bg-surface-container-lowest transition-colors duration-150`}>
@@ -381,9 +394,14 @@ export default function PaymentPanel({
           </div>
 
           {/* Active Promo Pills */}
-          {activeDiscounts && activeDiscounts.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {activeDiscounts.slice(0, 3).map((d) => {
+          {(() => {
+            const globalPromos = (activeDiscounts || []).filter(
+              (d) => d.discount_type === 'global'
+            );
+            if (globalPromos.length === 0) return null;
+            return (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {globalPromos.slice(0, 3).map((d) => {
                 const meetsMin = !d.min_purchase_amount || warungTotal >= Number(d.min_purchase_amount);
                 return (
                   <button
@@ -411,8 +429,9 @@ export default function PaymentPanel({
                   </button>
                 );
               })}
-            </div>
-          )}
+              </div>
+            );
+          })()}
         </details>
 
         {/* ── Payment Method ───────────────────────────────────────────────── */}

@@ -271,7 +271,26 @@ impl OfflineSyncEngine {
         self.store_session(&token, &base_url, &scope)?;
         let _ = secure_delete_legacy_file(&self.legacy_session_path);
 
-        let pull = self.pull_snapshot_with_token(&agent, &base_url, &token, &scope)?;
+        let pull = match self.pull_snapshot_with_token(&agent, &base_url, &token, &scope) {
+            Ok(p) => p,
+            Err(err) if err.starts_with("SUBSCRIPTION_EXPIRED:") => {
+                scope.subscription_state = Some("expired".to_string());
+                let _ = self.catalog.cache_snapshot(scope.clone(), vec![], vec![], None);
+                return Ok(OfflineSyncLoginResult {
+                    ok: true,
+                    scope,
+                    products_synced: 0,
+                    discounts_synced: 0,
+                    catalog_expected_total: None,
+                    catalog_incomplete: false,
+                    message: err
+                        .trim_start_matches("SUBSCRIPTION_EXPIRED:")
+                        .trim()
+                        .to_string(),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         scope.catalog_expected_total = pull.expected_total.map(|v| v as i64);
         scope.catalog_incomplete = pull.incomplete;
 
@@ -1340,36 +1359,60 @@ fn post_sale_entry(
         }
         Err(ureq::Error::Status(status, resp)) => {
             let (code, message) = extract_api_error_message(resp, status);
-            if status == 402 || code == "subscription_expired" {
-                return SalePushOutcome::SubscriptionExpired(message);
-            }
-            if status == 401 || status == 403 {
-                return SalePushOutcome::AuthRequired(message);
-            }
-            if status == 400 || status == 409 || status == 422 {
-                if code == "checkout_in_progress" {
-                    return SalePushOutcome::Retry(message);
-                }
-                if code == "shift_required"
-                    || message.to_lowercase().contains("membuka sesi kasir")
-                {
-                    return SalePushOutcome::ShiftRequired(message);
-                }
-                return SalePushOutcome::Conflict {
-                    code: if code.is_empty() {
-                        format!("http_{status}")
-                    } else {
-                        code
-                    },
-                    message,
-                };
-            }
-            SalePushOutcome::Retry(message)
+            classify_sale_http_error(status, &code, message)
         }
         Err(ureq::Error::Transport(err)) => {
             SalePushOutcome::Retry(format!("Koneksi terputus: {err}"))
         }
     }
+}
+
+fn classify_sale_http_error(status: u16, code: &str, message: String) -> SalePushOutcome {
+    if status == 402 || code == "subscription_expired" {
+        return SalePushOutcome::SubscriptionExpired(message);
+    }
+    if status == 401 {
+        return SalePushOutcome::AuthRequired(message);
+    }
+    if status == 403 {
+        let lower_code = code.trim().to_ascii_lowercase();
+        let lower_msg = message.to_lowercase();
+        let is_auth_403 = matches!(
+            lower_code.as_str(),
+            "unauthorized" | "session_expired" | "invalid_token" | "auth_required"
+        ) || (lower_code.is_empty()
+            && (lower_msg.contains("sesi")
+                || lower_msg.contains("login")
+                || lower_msg.contains("token")));
+        if is_auth_403 {
+            return SalePushOutcome::AuthRequired(message);
+        }
+        return SalePushOutcome::Conflict {
+            code: if code.is_empty() {
+                "http_403".to_string()
+            } else {
+                code.to_string()
+            },
+            message,
+        };
+    }
+    if status == 400 || status == 409 || status == 422 {
+        if code == "checkout_in_progress" {
+            return SalePushOutcome::Retry(message);
+        }
+        if code == "shift_required" || message.to_lowercase().contains("membuka sesi kasir") {
+            return SalePushOutcome::ShiftRequired(message);
+        }
+        return SalePushOutcome::Conflict {
+            code: if code.is_empty() {
+                format!("http_{status}")
+            } else {
+                code.to_string()
+            },
+            message,
+        };
+    }
+    SalePushOutcome::Retry(message)
 }
 
 fn parse_json_response<T: serde::de::DeserializeOwned>(
@@ -1724,6 +1767,8 @@ impl ApiProductItem {
                 discount_type: d.discount_type,
                 value_type: d.value_type,
                 discount_value: d.discount_value,
+                starts_at: d.starts_at,
+                expires_at: d.expires_at,
             }),
             updated_at: None,
         }
@@ -1752,6 +1797,10 @@ struct ApiProductDiscount {
     value_type: String,
     #[serde(deserialize_with = "deserialize_f64_flexible")]
     discount_value: f64,
+    #[serde(default)]
+    starts_at: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
 }
 
 fn default_zero_str() -> String {
@@ -2865,6 +2914,9 @@ mod tests {
                     discount_value: 10.0,
                     min_purchase_amount: 0.0,
                     product_id: None,
+                    target_category: None,
+                    starts_at: None,
+                    expires_at: None,
                     is_active: true,
                 }],
                 Some(vec![crate::offline_catalog::LocalCustomerInput {
@@ -3441,5 +3493,38 @@ mod tests {
         drop(catalog);
         drop(engine);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_sale_http_error_separates_403_business_conflicts_from_auth() {
+        let disc = classify_sale_http_error(
+            403,
+            "discount_limit_exceeded",
+            "Diskon melebihi batas kasir".to_string(),
+        );
+        assert!(matches!(
+            disc,
+            SalePushOutcome::Conflict { code, .. } if code == "discount_limit_exceeded"
+        ));
+
+        let feature = classify_sale_http_error(
+            403,
+            "feature_disabled",
+            "Fitur tidak aktif".to_string(),
+        );
+        assert!(matches!(
+            feature,
+            SalePushOutcome::Conflict { code, .. } if code == "feature_disabled"
+        ));
+
+        let unauth_401 = classify_sale_http_error(401, "", "Token kadaluarsa".to_string());
+        assert!(matches!(unauth_401, SalePushOutcome::AuthRequired(_)));
+
+        let unauth_403 = classify_sale_http_error(
+            403,
+            "session_expired",
+            "Sesi berakhir".to_string(),
+        );
+        assert!(matches!(unauth_403, SalePushOutcome::AuthRequired(_)));
     }
 }

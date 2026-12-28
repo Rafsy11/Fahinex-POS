@@ -4,6 +4,7 @@ import { withTenantTransaction } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 import { updateOutletSchema, validateRequest } from '@/lib/validation';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
+import { getPlanLimits } from '@/lib/saas/plans';
 
 const OUTLET_RETURNING_FIELDS = `
   id,
@@ -70,6 +71,29 @@ export async function PATCH(
         return { kind: 'cannot_deactivate_default' as const };
       }
 
+      if (!existing.is_active && patch.is_active === true) {
+        const tenantRes = await client.query<{ plan_tier: string }>(
+          'SELECT plan_tier FROM core.tenants WHERE id = $1 FOR UPDATE',
+          [tenantContext.tenantId]
+        );
+        const planTier = tenantRes.rows[0]?.plan_tier ?? 'starter';
+        const limits = getPlanLimits(planTier);
+        const countRes = await client.query<{ cnt: number }>(
+          'SELECT COUNT(*)::int AS cnt FROM core.outlets WHERE tenant_id = $1 AND is_active = true',
+          [tenantContext.tenantId]
+        );
+        const activeCount = Number(countRes.rows[0]?.cnt ?? 0);
+        if (activeCount >= limits.maxOutlets) {
+          return {
+            kind: 'quota_exceeded' as const,
+            planTier,
+            planLabel: limits.label,
+            currentCount: activeCount,
+            maxAllowed: limits.maxOutlets,
+          };
+        }
+      }
+
       const sets: string[] = ['updated_at = NOW()'];
       const vals: unknown[] = [];
 
@@ -114,6 +138,19 @@ export async function PATCH(
         'cannot_deactivate_default_outlet',
         'Cabang utama tidak dapat dinonaktifkan.',
         400
+      );
+    }
+    if (outcome.kind === 'quota_exceeded') {
+      return apiError(
+        'plan_limit_reached',
+        `Batas cabang paket ${outcome.planLabel} (${outcome.maxAllowed} cabang) telah tercapai. Upgrade paket untuk mengaktifkan cabang.`,
+        403,
+        {
+          resource: 'outlets',
+          plan_tier: outcome.planTier,
+          current: outcome.currentCount,
+          max: outcome.maxAllowed,
+        }
       );
     }
 

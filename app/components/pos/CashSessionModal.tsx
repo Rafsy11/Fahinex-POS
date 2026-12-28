@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Wallet, AlertCircle, CheckCircle2, Loader2, LogOut } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import { extractApiError } from '@/lib/api/client';
 
 interface CashSession {
   id: string;
@@ -99,7 +100,7 @@ export default function CashSessionModal({
           });
         }
       } else {
-        setError(data.error || 'Terjadi kesalahan sistem.');
+        setError(extractApiError(data, 'Terjadi kesalahan sistem.').message);
       }
     } catch {
       setError('Koneksi bermasalah dengan server.');

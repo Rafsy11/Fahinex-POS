@@ -421,7 +421,7 @@ export async function POST(request: NextRequest) {
 
         const tiers = tiersByProduct.get(prod.id) ?? [];
         const matchedTier = tiers.find(t => t.min_qty <= item.quantity);
-        let unitPrice = Number(matchedTier?.tier_price ?? prod.sell_price);
+        let unitPrice = Math.round(Number(matchedTier?.tier_price ?? prod.sell_price));
 
         const promo =
           promoByProduct.get(prod.id) ??
@@ -676,6 +676,13 @@ export async function POST(request: NextRequest) {
       // Check stock & perform auto-conversion only for catalog items with deficit
       const conflicts: StockConflict[] = [];
       const catalogPrepared = preparedLineItems.filter(li => !li.isManual && li.productId);
+      const directDemandByProductId = new Map<string, number>();
+      for (const li of catalogPrepared) {
+        directDemandByProductId.set(
+          li.productId!,
+          (directDemandByProductId.get(li.productId!) ?? 0) + li.qty
+        );
+      }
 
       for (const li of catalogPrepared) {
         const prod = productMap.get(li.productId!)!;
@@ -697,39 +704,49 @@ export async function POST(request: NextRequest) {
           if (convRes.rows.length > 0) {
             const conv = convRes.rows[0];
             const ratio = Number(conv.conversion_ratio);
+            const sourceId = String(conv.source_product_id);
             const sourceStock = Number(conv.source_stock);
+            const reservedDirectParent = directDemandByProductId.get(sourceId) ?? 0;
+            const freeSourceStock = Math.max(0, sourceStock - reservedDirectParent);
             const unitsNeeded = Math.ceil(deficit / ratio);
-            availableAfterAutoConvert = Math.max(0, Math.floor(currentStock)) + Math.max(0, Math.floor(sourceStock)) * ratio;
+            availableAfterAutoConvert =
+              Math.max(0, Math.floor(currentStock)) + Math.max(0, Math.floor(freeSourceStock)) * ratio;
 
-            if (sourceStock >= unitsNeeded) {
-              await client.query(
-                'UPDATE warung.products SET stock_qty = stock_qty - $1, updated_at = now() WHERE id = $2 AND stock_qty >= $1',
-                [unitsNeeded, conv.source_product_id]
+            if (freeSourceStock >= unitsNeeded) {
+              const parentDeductRes = await client.query(
+                'UPDATE warung.products SET stock_qty = stock_qty - $1, updated_at = now() WHERE id = $2 AND stock_qty >= $1 RETURNING stock_qty',
+                [unitsNeeded, sourceId]
               );
-              const convertedQty = unitsNeeded * ratio;
-              await client.query(
-                'UPDATE warung.products SET stock_qty = stock_qty + $1, updated_at = now() WHERE id = $2',
-                [convertedQty, li.productId]
-              );
-              currentStock += convertedQty;
-              prod.stock_qty = currentStock;
+              if (parentDeductRes.rows.length > 0) {
+                const parentProd = productMap.get(sourceId);
+                if (parentProd) {
+                  parentProd.stock_qty = Number(parentDeductRes.rows[0].stock_qty);
+                }
+                const convertedQty = unitsNeeded * ratio;
+                await client.query(
+                  'UPDATE warung.products SET stock_qty = stock_qty + $1, updated_at = now() WHERE id = $2',
+                  [convertedQty, li.productId]
+                );
+                currentStock += convertedQty;
+                prod.stock_qty = currentStock;
 
-              const convNote = `Auto-konversi: ${unitsNeeded} ${conv.source_name} → ${convertedQty} unit eceran (checkout)`;
-              await client.query(
-                `INSERT INTO warung.stock_movements (product_id, movement_type, qty_change, cost_price_snapshot, note, created_by)
-                 VALUES ($1, 'adjustment', $2, $3, $4, $5),
-                        ($6, 'adjustment', $7, $8, $4, $5)`,
-                [
-                  conv.source_product_id,
-                  -unitsNeeded,
-                  Number(conv.source_cost) || 0,
-                  convNote,
-                  cashier_id,
-                  li.productId,
-                  convertedQty,
-                  Number(prod.cost_price) || 0,
-                ]
-              );
+                const convNote = `Auto-konversi: ${unitsNeeded} ${conv.source_name} → ${convertedQty} unit eceran (checkout)`;
+                await client.query(
+                  `INSERT INTO warung.stock_movements (product_id, movement_type, qty_change, cost_price_snapshot, note, created_by)
+                   VALUES ($1, 'adjustment', $2, $3, $4, $5),
+                          ($6, 'adjustment', $7, $8, $4, $5)`,
+                  [
+                    sourceId,
+                    -unitsNeeded,
+                    Number(conv.source_cost) || 0,
+                    convNote,
+                    cashier_id,
+                    li.productId,
+                    convertedQty,
+                    Number(prod.cost_price) || 0,
+                  ]
+                );
+              }
             }
           }
         }

@@ -97,14 +97,15 @@ export default function ProductSearchCombobox<T extends ProductComboboxOption>({
   const suggestions = useMemo(() => {
     const merged: T[] = [];
     const seen = new Set<string>();
-    for (const item of [...localMatches, ...remoteItems]) {
+    const activeRemote = query.trim().length >= 2 ? remoteItems : [];
+    for (const item of [...localMatches, ...activeRemote]) {
       if (!item?.id || seen.has(item.id)) continue;
       seen.add(item.id);
       merged.push(item);
       if (merged.length >= LOCAL_SUGGESTION_LIMIT) break;
     }
     return merged;
-  }, [localMatches, remoteItems]);
+  }, [localMatches, remoteItems, query]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {

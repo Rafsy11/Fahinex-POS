@@ -3042,3 +3042,32 @@ dialog::backdrop {
     color: HighlightText !important;
   }
 }
+
+.dialog-inline-status {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container-low);
+  color: var(--on-surface);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.dialog-inline-status.is-error {
+  border-color: var(--error);
+  background: var(--error-container);
+  color: var(--on-error-container);
+}
+
+.dialog-inline-status.is-warning {
+  border-color: var(--warning);
+  background: var(--warning-container);
+  color: var(--on-warning-container);
+}
+
+.dialog-inline-status.is-success {
+  border-color: var(--success);
+  background: var(--success-container);
+  color: var(--on-success-container);
+}

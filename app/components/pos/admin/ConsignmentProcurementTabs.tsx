@@ -6,6 +6,7 @@ import type { ConsignmentSummary, ConsignmentLog, ProcurementItem } from '@/type
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import { extractApiError } from '@/lib/api/client';
 
 interface TabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -66,8 +67,8 @@ export function ConsignmentTab({ onToast }: TabProps) {
         onToast(`Setoran barang titipan untuk "${settleSupplier}" berhasil dilunasi.`, 'success');
         fetchConsignmentData();
       } else {
-        const err = await res.json();
-        onToast(err.error || 'Gagal melunasi setoran.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractApiError(err, 'Gagal melunasi setoran.').message, 'error');
       }
     } catch {
       onToast('Koneksi database bermasalah.', 'error');

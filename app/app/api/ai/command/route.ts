@@ -19,6 +19,7 @@ import {
   verifyAiConfirmationToken,
 } from '@/lib/ai/confirmation';
 import { jakartaDate } from '@/lib/date';
+import { queryShiftCashSummary } from '@/lib/cashier-session';
 
 const LLM_TIMEOUT_MS = 15_000;
 const MAX_HISTORY_ITEMS = 12;
@@ -841,7 +842,7 @@ Kembalikan HANYA JSON (tanpa markdown, tanpa komentar):
       const r = await pool.query(
         `SELECT COUNT(*) FILTER (WHERE status='completed') as trx,
                 COALESCE(SUM(total_amount) FILTER (WHERE status='completed'), 0) as omset,
-                COALESCE(SUM(discount) FILTER (WHERE status='completed'), 0) as diskon,
+                COALESCE(SUM(discount + COALESCE(loyalty_reward_discount, 0)) FILTER (WHERE status='completed'), 0) as diskon,
                 COUNT(*) FILTER (WHERE status='voided') as voided
          FROM warung.sales
          WHERE created_at >= $1::timestamptz AND created_at < $2::timestamptz`,
@@ -886,7 +887,7 @@ Kembalikan HANYA JSON (tanpa markdown, tanpa komentar):
     if (action === 'INQUIRY_PROFIT') {
       const r = await pool.query(
         `SELECT COALESCE(SUM(si.subtotal - (COALESCE(si.consignment_cost_snapshot, (SELECT cl.cost_share FROM warung.consignment_ledger cl WHERE cl.sale_item_id=si.id LIMIT 1), si.cost_price_snapshot) * si.qty)), 0)
-           - COALESCE((SELECT SUM(discount) FROM warung.sales WHERE status = 'completed' AND created_at >= $1::timestamptz AND created_at < $2::timestamptz), 0) as margin
+           - COALESCE((SELECT SUM(discount + COALESCE(loyalty_reward_discount, 0)) FROM warung.sales WHERE status = 'completed' AND created_at >= $1::timestamptz AND created_at < $2::timestamptz), 0) as margin
          FROM warung.sales s
          JOIN warung.sale_items si ON si.sale_id = s.id
          WHERE s.status = 'completed' AND s.created_at >= $1::timestamptz AND s.created_at < $2::timestamptz`,
@@ -915,8 +916,8 @@ Kembalikan HANYA JSON (tanpa markdown, tanpa komentar):
 
     if (action === 'INQUIRY_SESSION') {
       const [activeRes, closedRes] = await Promise.all([
-        pool.query<ActiveShiftRecord>(
-          `SELECT cs.opened_at, cs.starting_cash, cs.total_cash_sales, cs.total_qris_sales, u.full_name
+        pool.query<ActiveShiftRecord & { id: string }>(
+          `SELECT cs.id, cs.opened_at, cs.starting_cash, cs.total_cash_sales, cs.total_qris_sales, u.full_name
            FROM warung.cashier_sessions cs
            JOIN core.users u ON u.id = cs.cashier_id
            WHERE cs.status = 'open'
@@ -934,8 +935,22 @@ Kembalikan HANYA JSON (tanpa markdown, tanpa komentar):
         ),
       ]);
 
+      let liveActiveSession: ActiveShiftRecord | null = activeRes.rows[0] ?? null;
+      if (activeRes.rows[0]) {
+        const live = await queryShiftCashSummary(
+          pool,
+          activeRes.rows[0].id,
+          Number(activeRes.rows[0].starting_cash || 0)
+        );
+        liveActiveSession = {
+          ...activeRes.rows[0],
+          total_cash_sales: live.cashSales,
+          total_qris_sales: live.qrisSales,
+        };
+      }
+
       const message = formatSessionInquiryReply({
-        activeSession: activeRes.rows[0] ?? null,
+        activeSession: liveActiveSession,
         lastClosedSession: closedRes.rows[0] ?? null,
         prompt: String(prompt ?? ''),
       });

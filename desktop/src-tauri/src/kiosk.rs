@@ -331,10 +331,14 @@ pub fn kiosk_initialization_script(
     }}
 
     if (window.__FAHINEX_RAW_HID_PINNED__ && !e.ctrlKey && !e.metaKey && !e.altKey) {{
+      if (e.repeat) return;
+      var k = typeof e.key === 'string' ? e.key : '';
+      if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta' || k === 'CapsLock') {{
+        return;
+      }}
       var now = performance.now ? performance.now() : Date.now();
       var delta = now - wedgeLastKeyAt;
       wedgeLastKeyAt = now;
-      var k = typeof e.key === 'string' ? e.key : '';
       if (k.length === 1) {{
         if (delta < 35) {{
           wedgeBufferCount += 1;

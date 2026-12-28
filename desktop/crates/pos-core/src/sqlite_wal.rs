@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-const LATEST_SCHEMA_VERSION: i64 = 5;
+const LATEST_SCHEMA_VERSION: i64 = 6;
 const BACKUP_FILE_PREFIX: &str = "fahinex-pos-";
 const BACKUP_FILE_SUFFIX: &str = ".db";
 
@@ -148,6 +148,38 @@ const MIGRATION_V5_COLUMNS: &[(&str, &str)] = &[
 
 const MIGRATION_V5_SQL: &str = "
 PRAGMA user_version = 5;
+";
+
+const MIGRATION_V6_SQL: &str = "
+CREATE TABLE IF NOT EXISTS local_discounts_v6 (
+  scope_key           TEXT NOT NULL,
+  id                  TEXT NOT NULL,
+  name                TEXT NOT NULL,
+  discount_type       TEXT NOT NULL CHECK (discount_type IN ('global', 'product', 'category')),
+  value_type          TEXT NOT NULL CHECK (value_type IN ('fixed', 'percentage')),
+  discount_value      REAL NOT NULL,
+  min_purchase_amount REAL NOT NULL DEFAULT 0,
+  product_id          TEXT,
+  target_category     TEXT,
+  starts_at           TEXT,
+  expires_at          TEXT,
+  is_active           INTEGER NOT NULL DEFAULT 1,
+  updated_at          TEXT NOT NULL,
+  PRIMARY KEY (scope_key, id)
+);
+INSERT OR REPLACE INTO local_discounts_v6 (
+  scope_key, id, name, discount_type, value_type, discount_value,
+  min_purchase_amount, product_id, target_category, starts_at, expires_at,
+  is_active, updated_at
+)
+SELECT
+  scope_key, id, name, discount_type, value_type, discount_value,
+  min_purchase_amount, product_id, NULL, NULL, NULL,
+  is_active, updated_at
+FROM local_discounts;
+DROP TABLE local_discounts;
+ALTER TABLE local_discounts_v6 RENAME TO local_discounts;
+PRAGMA user_version = 6;
 ";
 
 /// Shared thread-safe SQLite WAL database handle configured for power-loss resilience
@@ -477,6 +509,16 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
             .map_err(|err| format!("Gagal commit migrasi SQLite v5: {err}"))?;
     }
 
+    if current_version < 6 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| format!("Gagal memulai migrasi SQLite v6: {err}"))?;
+        tx.execute_batch(MIGRATION_V6_SQL)
+            .map_err(|err| format!("Gagal menjalankan migrasi SQLite v6: {err}"))?;
+        tx.commit()
+            .map_err(|err| format!("Gagal commit migrasi SQLite v6: {err}"))?;
+    }
+
     let final_version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(|err| format!("Gagal memverifikasi user_version SQLite: {err}"))?;
@@ -644,7 +686,7 @@ mod tests {
             })
             .expect("verify v4 schema");
 
-        assert_eq!(uv, 5);
+        assert_eq!(uv, LATEST_SCHEMA_VERSION);
         assert_eq!(is_active, 0);
         assert!(user_email.is_none());
         assert!(plan_tier.is_none());
@@ -652,8 +694,21 @@ mod tests {
         assert!(sub_state.is_none());
 
         drop(db);
-        let reopened = SqliteWalDb::open(&db_path).expect("reopen v5");
+        let reopened = SqliteWalDb::open(&db_path).expect("reopen v6");
         assert!(reopened.integrity_check().unwrap());
+        // Ensure category discount type and validity columns work after migration
+        reopened
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO local_discounts (
+                        scope_key, id, name, discount_type, value_type, discount_value,
+                        min_purchase_amount, product_id, target_category, starts_at, expires_at,
+                        is_active, updated_at
+                    ) VALUES (?1, ?2, ?3, 'category', 'percentage', 10, 0, NULL, 'Minuman', '2026-12-01T00:00:00Z', '2026-12-31T23:59:59Z', 1, '2026-12-20T00:00:00Z')",
+                    rusqlite::params!["t1:o1", "d-cat-1", "Promo Minuman"],
+                )
+            })
+            .expect("insert category discount after v6 migration");
         drop(reopened);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
-import { tenantQuery } from '@/lib/transaction';
+import { withTenantRead } from '@/lib/transaction';
+import { queryShiftCashSummary } from '@/lib/cashier-session';
 import { apiError } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
@@ -37,9 +38,32 @@ export async function GET(req: NextRequest) {
            LIMIT 100`;
 
     const params = isManager ? [] : [userId];
-    const { rows } = await tenantQuery(tenantCtx, query, params, { readOnly: true });
+    const items = await withTenantRead(tenantCtx, async client => {
+      const { rows } = await client.query(query, params);
+      return Promise.all(
+        rows.map(async row => {
+          if (row.status !== 'open') return row;
+          const summary = await queryShiftCashSummary(
+            client,
+            String(row.id),
+            Number(row.starting_cash || 0)
+          );
+          return {
+            ...row,
+            expected_cash: summary.expectedCash,
+            total_cash_sales: summary.cashSales,
+            total_qris_sales: summary.qrisSales,
+            total_transfer_sales: summary.transferSales,
+            total_cash_in: summary.totalCashIn,
+            total_cash_out: summary.totalCashOut,
+            total_cash_opex: summary.totalCashOpex,
+            total_voided_sales: summary.voidedSalesTotal,
+          };
+        })
+      );
+    });
 
-    return NextResponse.json({ items: rows });
+    return NextResponse.json({ items });
   } catch (err) {
     console.error('cashier sessions list GET error:', err);
     return apiError('internal_error', 'Gagal memuat riwayat sesi kasir.', 500);

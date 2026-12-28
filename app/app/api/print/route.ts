@@ -33,6 +33,10 @@ const receiptPayloadSchema = z.object({
     .max(200),
   total: z.number().finite().min(0).max(10_000_000_000),
   discount: z.number().finite().min(0).max(10_000_000_000).optional(),
+  loyalty_reward_discount: z.number().finite().min(0).max(10_000_000_000).optional(),
+  customer_name: z.string().trim().max(120).nullable().optional(),
+  loyalty_stamp_balance: z.number().int().min(0).max(1_000_000).optional(),
+  loyalty_stamps_target: z.number().int().min(1).max(1_000_000).optional(),
   payment_method: z.enum(['CASH', 'QRIS', 'TRANSFER', 'SPLIT']),
   payment_received: z.number().finite().min(0).max(10_000_000_000),
   split_cash_amount: z.number().finite().min(0).max(10_000_000_000).optional(),
@@ -132,14 +136,27 @@ function buildRawReceiptText(d: ValidatedReceiptPayload, store: StoreSettings): 
   }
   addLine('-'.repeat(width));
 
-  if (d.discount && d.discount > 0) {
-    const subTotalVal = d.total + d.discount;
+  const manualDisc = d.discount && d.discount > 0 ? d.discount : 0;
+  const loyaltyDisc = d.loyalty_reward_discount && d.loyalty_reward_discount > 0 ? d.loyalty_reward_discount : 0;
+  if (manualDisc > 0 || loyaltyDisc > 0) {
+    const subTotalVal = d.total + manualDisc + loyaltyDisc;
     addLine(alignLeftRight('Subtotal', subTotalVal.toLocaleString('id-ID'), width));
-    addLine(alignLeftRight('Diskon', `-${d.discount.toLocaleString('id-ID')}`, width));
+    if (manualDisc > 0) {
+      addLine(alignLeftRight('Diskon', `-${manualDisc.toLocaleString('id-ID')}`, width));
+    }
+    if (loyaltyDisc > 0) {
+      addLine(alignLeftRight('Reward Member', `-${loyaltyDisc.toLocaleString('id-ID')}`, width));
+    }
     addLine('-'.repeat(width));
   }
 
   addLine(alignLeftRight('TOTAL', `Rp ${d.total.toLocaleString('id-ID')}`, width));
+  if (d.customer_name) {
+    addLine(alignLeftRight('Member', sanitizeEscPosText(d.customer_name, Math.max(10, width - 8)), width));
+    if (typeof d.loyalty_stamp_balance === 'number' && typeof d.loyalty_stamps_target === 'number') {
+      addLine(alignLeftRight('Stempel', `${d.loyalty_stamp_balance}/${d.loyalty_stamps_target}`, width));
+    }
+  }
   addLine('-'.repeat(width));
 
   if (method === 'SPLIT') {

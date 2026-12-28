@@ -253,10 +253,10 @@ export async function POST(
       );
     }
 
-    // 3. Reverse loyalty stamps atomically if the sale was attached to a member
+    // 3. Reverse loyalty stamps & visit count atomically if the sale was attached to a member
     const earnedStamps = Number(sale.loyalty_stamps_earned || 0);
     const redeemedStamps = Number(sale.loyalty_stamps_redeemed || 0);
-    if (sale.customer_id && (earnedStamps > 0 || redeemedStamps > 0)) {
+    if (sale.customer_id) {
       const custRes = await client.query<{ id: string; stamp_balance: string | number }>(
         'SELECT id, stamp_balance FROM warung.customers WHERE id = $1 FOR UPDATE',
         [sale.customer_id]
@@ -276,19 +276,21 @@ export async function POST(
           [nextBalance, earnedStamps, sale.customer_id]
         );
 
-        await client.query(
-          `INSERT INTO warung.loyalty_stamp_ledger
-             (customer_id, sale_id, entry_type, stamps_delta, balance_after, note, created_by)
-           VALUES ($1, $2, 'void_reversal', $3, $4, $5, $6)`,
-          [
-            sale.customer_id,
-            saleId,
-            reversalDelta,
-            nextBalance,
-            `Void/Retur ${sale.transaction_code}: ${reason}`,
-            authorizedById,
-          ]
-        );
+        if (earnedStamps > 0 || redeemedStamps > 0) {
+          await client.query(
+            `INSERT INTO warung.loyalty_stamp_ledger
+               (customer_id, sale_id, entry_type, stamps_delta, balance_after, note, created_by)
+             VALUES ($1, $2, 'void_reversal', $3, $4, $5, $6)`,
+            [
+              sale.customer_id,
+              saleId,
+              reversalDelta,
+              nextBalance,
+              `Void/Retur ${sale.transaction_code}: ${reason}`,
+              authorizedById,
+            ]
+          );
+        }
       }
     }
 

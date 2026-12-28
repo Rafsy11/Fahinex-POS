@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { classifyStockLevel, getStockAlertBadgeMeta } from '@/lib/pos/stock-alerts';
+import { jakartaDate } from '@/lib/date';
 import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import { compressProofImage } from '@/lib/pos/compress-proof-image';
 import ExpiryAlertModal, { type ExpiringProductItem } from '@/components/pos/ExpiryAlertModal';
@@ -462,8 +463,8 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
     }
     const start = new Date();
     const end = new Date(start.getTime() + days * MS_PER_DAY);
-    setPropStartsDate(start.toISOString().slice(0, 10));
-    setPropExpiresDate(end.toISOString().slice(0, 10));
+    setPropStartsDate(jakartaDate(start));
+    setPropExpiresDate(jakartaDate(end));
   };
 
   const handleSubmitRestock = async (e: React.FormEvent) => {

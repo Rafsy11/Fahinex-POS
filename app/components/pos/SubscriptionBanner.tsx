@@ -8,6 +8,7 @@ import SupportContactModal from '@/components/pos/SupportContactModal';
 
 export interface SubscriptionBannerProps {
   subscription: TenantSubscriptionSummary | null | undefined;
+  isOwner?: boolean;
 }
 
 const ACTIVE_REMINDER_THRESHOLD_DAYS = 7;
@@ -37,7 +38,7 @@ function formatDateId(iso: string | null): string {
  * @example
  * <SubscriptionBanner subscription={subscription} />
  */
-export default function SubscriptionBanner({ subscription }: SubscriptionBannerProps) {
+export default function SubscriptionBanner({ subscription, isOwner = false }: SubscriptionBannerProps) {
   const { settings: storeSettings } = useStoreSettings();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -204,20 +205,22 @@ export default function SubscriptionBanner({ subscription }: SubscriptionBannerP
         {exportError && <span className="font-normal opacity-90">({exportError})</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2 shrink-0">
-        <button
-          id="btn-banner-export-data"
-          type="button"
-          disabled={exporting}
-          onClick={() => void handleExport()}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-error/35 bg-surface-container-lowest/80 text-on-surface hover:bg-surface-container-lowest font-semibold cursor-pointer transition-colors disabled:opacity-60"
-        >
-          {exporting ? (
-            <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-          ) : (
-            <Download size={12} aria-hidden="true" />
-          )}
-          <span>Ekspor JSON</span>
-        </button>
+        {isOwner && (
+          <button
+            id="btn-banner-export-data"
+            type="button"
+            disabled={exporting}
+            onClick={() => void handleExport()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-error/35 bg-surface-container-lowest/80 text-on-surface hover:bg-surface-container-lowest font-semibold cursor-pointer transition-colors disabled:opacity-60"
+          >
+            {exporting ? (
+              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Download size={12} aria-hidden="true" />
+            )}
+            <span>Ekspor JSON</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setSupportOpen(true)}

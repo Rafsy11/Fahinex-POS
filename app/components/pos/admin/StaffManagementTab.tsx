@@ -26,6 +26,7 @@ import {
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import { extractApiError } from '@/lib/api/client';
 
 interface StaffManagementTabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -215,7 +216,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFormError(data.error || 'Gagal menyimpan data karyawan.');
+        setFormError(extractApiError(data, 'Gagal menyimpan data karyawan.').message);
         return;
       }
 
@@ -246,7 +247,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(data.error || 'Gagal mengubah status akun.', 'error');
+        onToast(extractApiError(data, 'Gagal mengubah status akun.').message, 'error');
         return;
       }
       onToast(

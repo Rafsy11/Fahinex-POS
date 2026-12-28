@@ -5,6 +5,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { apiError, parseIsoDateParam, rejectFutureIsoDate, schemaNotReadyResponse } from '@/lib/api/response';
 import { jakartaDate } from '@/lib/date';
+import { queryShiftCashSummary } from '@/lib/cashier-session';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 
 const VALID_OPEX_CATEGORIES = [
@@ -150,18 +151,24 @@ export async function POST(req: NextRequest) {
       let resolvedSessionId: string | null = null;
 
       if (shouldConsiderDrawer) {
+        let startingCash = 0;
         if (parsed.data.session_id) {
-          const specifiedRes = await client.query<{ id: string; status: string }>(
-            `SELECT id, status FROM warung.cashier_sessions WHERE id = $1 LIMIT 1 FOR UPDATE`,
+          const specifiedRes = await client.query<{
+            id: string;
+            status: string;
+            starting_cash: string | number;
+          }>(
+            `SELECT id, status, starting_cash FROM warung.cashier_sessions WHERE id = $1 LIMIT 1 FOR UPDATE`,
             [parsed.data.session_id]
           );
           if (specifiedRes.rows.length === 0 || specifiedRes.rows[0].status !== 'open') {
             return { error: 'no_active_shift' as const };
           }
           resolvedSessionId = specifiedRes.rows[0].id;
+          startingCash = Number(specifiedRes.rows[0].starting_cash || 0);
         } else {
-          const openRes = await client.query<{ id: string }>(
-            `SELECT id
+          const openRes = await client.query<{ id: string; starting_cash: string | number }>(
+            `SELECT id, starting_cash
              FROM warung.cashier_sessions
              WHERE status = 'open'
              ORDER BY (cashier_id = $1) DESC, opened_at DESC
@@ -171,8 +178,18 @@ export async function POST(req: NextRequest) {
           );
           if (openRes.rows.length > 0) {
             resolvedSessionId = openRes.rows[0].id;
+            startingCash = Number(openRes.rows[0].starting_cash || 0);
           } else if (parsed.data.deduct_from_drawer === true) {
             return { error: 'no_active_shift' as const };
+          }
+        }
+        if (resolvedSessionId) {
+          const summary = await queryShiftCashSummary(client, resolvedSessionId, startingCash);
+          if (amount > summary.expectedCash + 0.005) {
+            return {
+              error: 'insufficient_drawer_cash' as const,
+              expectedCash: summary.expectedCash,
+            };
           }
         }
       }
@@ -199,6 +216,13 @@ export async function POST(req: NextRequest) {
       return apiError(
         'no_active_shift',
         'Tidak ada shift kasir aktif untuk dipotong. Nonaktifkan opsi potong kas laci atau buka shift terlebih dahulu.',
+        400
+      );
+    }
+    if (txResult.error === 'insufficient_drawer_cash') {
+      return apiError(
+        'insufficient_drawer_cash',
+        `Saldo kas laci tidak mencukupi (tersedia Rp ${Math.max(0, Math.round(txResult.expectedCash)).toLocaleString('id-ID')}). Nonaktifkan opsi potong kas laci jika dibayar dari luar laci.`,
         400
       );
     }

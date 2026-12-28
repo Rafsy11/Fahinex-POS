@@ -79,6 +79,10 @@ pub struct ProductDiscountDto {
     pub discount_type: String,
     pub value_type: String,
     pub discount_value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +127,12 @@ pub struct LocalDiscountInput {
     pub min_purchase_amount: f64,
     #[serde(default)]
     pub product_id: Option<String>,
+    #[serde(default)]
+    pub target_category: Option<String>,
+    #[serde(default)]
+    pub starts_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
     #[serde(default = "default_true")]
     pub is_active: bool,
 }
@@ -669,13 +679,14 @@ impl OfflineCatalogStore {
                 .prepare(
                     "INSERT INTO local_discounts (
                         scope_key, id, name, discount_type, value_type,
-                        discount_value, min_purchase_amount, product_id, is_active, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        discount_value, min_purchase_amount, product_id,
+                        target_category, starts_at, expires_at, is_active, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )
                 .map_err(|err| format!("Gagal menyiapkan insert diskon lokal: {err}"))?;
 
             for disc in discounts {
-                if !matches!(disc.discount_type.as_str(), "global" | "product")
+                if !matches!(disc.discount_type.as_str(), "global" | "product" | "category")
                     || !matches!(disc.value_type.as_str(), "fixed" | "percentage")
                 {
                     continue;
@@ -689,6 +700,18 @@ impl OfflineCatalogStore {
                     disc.discount_value.max(0.0),
                     disc.min_purchase_amount.max(0.0),
                     disc.product_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    disc.target_category
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    disc.starts_at
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    disc.expires_at
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty()),
@@ -879,13 +902,49 @@ impl OfflineCatalogStore {
         })
     }
 
+    /// Looks up multiple products by exact IDs within `scope_key`.
+    pub fn get_products_by_ids(
+        &self,
+        scope_key: &str,
+        ids: &[String],
+    ) -> Result<Vec<LocalProductRecord>, String> {
+        let scope = scope_key.trim();
+        let clean_ids: Vec<String> = ids
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if clean_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.db.with_conn(|conn| {
+            let mut results = Vec::new();
+            let mut stmt = conn.prepare(
+                "SELECT id, barcode, name, category, unit, sell_price, stock_qty,
+                        auto_convert_stock, effective_stock, pricing_tiers_json,
+                        active_discount_json, updated_at
+                 FROM local_products
+                 WHERE scope_key = ?1 AND id = ?2
+                 LIMIT 1",
+            )?;
+            for id in clean_ids {
+                if let Some(prod) = stmt.query_row(params![scope, id], row_to_product).optional()? {
+                    results.push(prod);
+                }
+            }
+            Ok(results)
+        })
+    }
+
     /// Lists active cached discounts for `scope_key`.
     pub fn list_discounts(&self, scope_key: &str) -> Result<Vec<LocalDiscountRecord>, String> {
         let scope = scope_key.trim();
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, discount_type, value_type, discount_value,
-                        min_purchase_amount, product_id, is_active
+                        min_purchase_amount, product_id, target_category,
+                        starts_at, expires_at, is_active
                  FROM local_discounts
                  WHERE scope_key = ?1 AND is_active = 1
                  ORDER BY discount_type ASC, name ASC",
@@ -1082,6 +1141,12 @@ impl OfflineCatalogStore {
         if scalars.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("Nominal transaksi offline tidak valid atau negatif.".to_string());
         }
+        if input.total_amount <= 0.0 {
+            return Err(
+                "Total transaksi offline harus lebih dari Rp 0. Periksa harga produk di keranjang."
+                    .to_string(),
+            );
+        }
         if input.discount > input.total_amount + 0.005 {
             return Err("Diskon tidak boleh melebihi subtotal transaksi.".to_string());
         }
@@ -1225,10 +1290,31 @@ impl OfflineCatalogStore {
                 return Ok(());
             }
 
+            let user_role: String = tx
+                .query_row(
+                    "SELECT user_role FROM local_scopes WHERE scope_key = ?1",
+                    params![&scope_key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+
+            if user_role == "warehouse" {
+                return Err(to_sqlite_err(
+                    "Akun Gudang tidak memiliki izin transaksi kasir offline.".to_string(),
+                ));
+            }
+
             if input.discount > 0.0 {
-                let max_allowed =
-                    compute_max_offline_discount_in_tx(tx, &scope_key, input.total_amount)
-                        .map_err(to_sqlite_err)?;
+                let max_allowed = compute_max_offline_discount_in_tx(
+                    tx,
+                    &scope_key,
+                    input.total_amount,
+                    &user_role,
+                )
+                .map_err(to_sqlite_err)?;
                 if input.discount - max_allowed > 0.01 {
                     return Err(to_sqlite_err(format!(
                         "Diskon offline melebihi batas maksimal ({MAX_OFFLINE_MANUAL_DISCOUNT_PCT}% atau promo global aktif)."
@@ -1251,21 +1337,29 @@ impl OfflineCatalogStore {
                 } else {
                     let pid = item.product_id.as_deref().unwrap().trim();
                     let qty_i64 = item.quantity.round() as i64;
-                    let row: Option<(String, String, i64)> = tx
+                    let row: Option<(String, String, String, i64)> = tx
                         .query_row(
-                            "SELECT name, stock_qty, effective_stock
+                            "SELECT name, sell_price, stock_qty, effective_stock
                              FROM local_products
                              WHERE scope_key = ?1 AND id = ?2",
                             params![scope_key, pid],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                         )
                         .optional()?;
 
-                    let (prod_name, stock_qty_raw, current_effective) = row.ok_or_else(|| {
-                        to_sqlite_err(format!(
-                            "Produk '{pid}' tidak ditemukan di katalog lokal scope '{scope_key}'."
-                        ))
-                    })?;
+                    let (prod_name, sell_price_raw, stock_qty_raw, current_effective) = row
+                        .ok_or_else(|| {
+                            to_sqlite_err(format!(
+                                "Produk '{pid}' tidak ditemukan di katalog lokal scope '{scope_key}'."
+                            ))
+                        })?;
+
+                    let parsed_sell_price = sell_price_raw.trim().parse::<f64>().unwrap_or(0.0);
+                    if !parsed_sell_price.is_finite() || parsed_sell_price <= 0.0 {
+                        return Err(to_sqlite_err(format!(
+                            "Harga jual produk \"{prod_name}\" belum ditetapkan. Tetapkan harga di Mode Online terlebih dahulu."
+                        )));
+                    }
 
                     if current_effective < qty_i64 {
                         return Err(to_sqlite_err(format!(
@@ -1430,7 +1524,7 @@ fn collect_pending_catalog_quantities(
         .prepare(
             "SELECT payload_json
              FROM offline_outbox
-             WHERE scope_key = ?1 AND status IN ('queued', 'syncing', 'conflict')",
+             WHERE scope_key = ?1 AND status != 'synced'",
         )
         .map_err(|err| format!("Gagal membaca antrean outbox tertunda: {err}"))?;
 
@@ -1467,19 +1561,25 @@ fn compute_max_offline_discount_in_tx(
     tx: &Transaction<'_>,
     scope_key: &str,
     total_amount: f64,
+    user_role: &str,
 ) -> Result<f64, String> {
     if total_amount <= 0.0 {
         return Ok(0.0);
+    }
+
+    if user_role == "owner" || user_role == "admin" {
+        return Ok(total_amount);
     }
 
     let pct_cap =
         ((total_amount * MAX_OFFLINE_MANUAL_DISCOUNT_PCT / PERCENT_DIVISOR) * 100.0).round()
             / 100.0;
     let mut max_allowed = pct_cap;
+    let now = Utc::now();
 
     let mut stmt = tx
         .prepare(
-            "SELECT value_type, discount_value, min_purchase_amount
+            "SELECT value_type, discount_value, min_purchase_amount, starts_at, expires_at
              FROM local_discounts
              WHERE scope_key = ?1 AND is_active = 1 AND discount_type = 'global'",
         )
@@ -1491,13 +1591,29 @@ fn compute_max_offline_discount_in_tx(
                 row.get::<_, String>(0)?,
                 row.get::<_, f64>(1)?,
                 row.get::<_, f64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })
         .map_err(|err| format!("Gagal memproses promo global lokal: {err}"))?;
 
     for row in rows {
-        let (value_type, discount_value, min_purchase) =
+        let (value_type, discount_value, min_purchase, starts_at, expires_at) =
             row.map_err(|err| format!("Gagal membaca baris diskon lokal: {err}"))?;
+        if let Some(raw) = starts_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+                if parsed.with_timezone(&Utc) > now {
+                    continue;
+                }
+            }
+        }
+        if let Some(raw) = expires_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+                if parsed.with_timezone(&Utc) < now {
+                    continue;
+                }
+            }
+        }
         if min_purchase > total_amount {
             continue;
         }
@@ -1612,7 +1728,7 @@ fn row_to_product(row: &Row<'_>) -> rusqlite::Result<LocalProductRecord> {
 }
 
 fn row_to_discount(row: &Row<'_>) -> rusqlite::Result<LocalDiscountRecord> {
-    let active_i64: i64 = row.get(7)?;
+    let active_i64: i64 = row.get(10)?;
     Ok(LocalDiscountRecord {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -1621,6 +1737,9 @@ fn row_to_discount(row: &Row<'_>) -> rusqlite::Result<LocalDiscountRecord> {
         discount_value: row.get(4)?,
         min_purchase_amount: row.get(5)?,
         product_id: row.get(6)?,
+        target_category: row.get(7)?,
+        starts_at: row.get(8)?,
+        expires_at: row.get(9)?,
         is_active: active_i64 != 0,
     })
 }
@@ -1923,6 +2042,9 @@ mod tests {
                     discount_value: 40.0,
                     min_purchase_amount: 5_000.0,
                     product_id: None,
+                    target_category: None,
+                    starts_at: None,
+                    expires_at: None,
                     is_active: true,
                 }],
                 None,
@@ -2483,5 +2605,182 @@ mod tests {
         assert!(boot.active_scope.is_none());
         assert_eq!(boot.total_pending_outbox_all_scopes, 1);
         assert_eq!(store.outbox().count_pending_all_scopes().unwrap(), 1);
+    }
+
+    #[test]
+    fn checkout_cash_rejects_unpriced_catalog_product() {
+        let store = test_catalog();
+        let prod_id = Uuid::new_v4().to_string();
+        let mut prod = sample_product(&prod_id, "899000999", "Barang Baru", 10);
+        prod.sell_price = "0".to_string();
+        store
+            .cache_full_snapshot(sample_scope(), vec![prod], vec![], vec![], None, None)
+            .unwrap();
+
+        let err = store
+            .checkout_cash(OfflineCashCheckoutInput {
+                scope_key: "t1:o1".to_string(),
+                cashier_name: "Kasir".to_string(),
+                total_amount: 0.0,
+                discount: 0.0,
+                payment_received: 0.0,
+                change_given: 0.0,
+                items: vec![OutboxSaleItemPayload {
+                    product_id: Some(prod_id.clone()),
+                    is_manual: false,
+                    custom_name: None,
+                    barcode: Some("899000999".to_string()),
+                    name: Some("Barang Baru".to_string()),
+                    quantity: 1.0,
+                    unit_price: 0.0,
+                    subtotal: 0.0,
+                }],
+                checkout_key: None,
+                offline_receipt_code: None,
+                customer_id: None,
+                redeem_loyalty_reward: false,
+            })
+            .unwrap_err();
+        assert!(err.contains("Rp 0") || err.contains("belum ditetapkan"));
+
+        // Even with non-zero payload total, DB sell_price <= 0 must be rejected
+        let err2 = store
+            .checkout_cash(OfflineCashCheckoutInput {
+                scope_key: "t1:o1".to_string(),
+                cashier_name: "Kasir".to_string(),
+                total_amount: 5_000.0,
+                discount: 0.0,
+                payment_received: 5_000.0,
+                change_given: 0.0,
+                items: vec![OutboxSaleItemPayload {
+                    product_id: Some(prod_id),
+                    is_manual: false,
+                    custom_name: None,
+                    barcode: Some("899000999".to_string()),
+                    name: Some("Barang Baru".to_string()),
+                    quantity: 1.0,
+                    unit_price: 5_000.0,
+                    subtotal: 5_000.0,
+                }],
+                checkout_key: None,
+                offline_receipt_code: None,
+                customer_id: None,
+                redeem_loyalty_reward: false,
+            })
+            .unwrap_err();
+        assert!(err2.contains("belum ditetapkan"));
+    }
+
+    #[test]
+    fn checkout_cash_enforces_role_parity_and_dead_letter_stock_reservation() {
+        let store = test_catalog();
+        let prod_id = Uuid::new_v4().to_string();
+
+        // Owner can apply >25% discount offline
+        let mut owner_scope = sample_scope();
+        owner_scope.scope_key = "t-own:o1".to_string();
+        owner_scope.user_role = "owner".to_string();
+        store
+            .cache_full_snapshot(
+                owner_scope,
+                vec![sample_product(&prod_id, "8991009", "Teh", 10)],
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .unwrap();
+        let owner_res = store.checkout_cash(OfflineCashCheckoutInput {
+            scope_key: "t-own:o1".to_string(),
+            cashier_name: "Owner".to_string(),
+            total_amount: 10_000.0,
+            discount: 6_000.0,
+            payment_received: 4_000.0,
+            change_given: 0.0,
+            items: vec![OutboxSaleItemPayload {
+                product_id: Some(prod_id.clone()),
+                is_manual: false,
+                custom_name: None,
+                barcode: Some("8991009".to_string()),
+                name: Some("Teh".to_string()),
+                quantity: 1.0,
+                unit_price: 10_000.0,
+                subtotal: 10_000.0,
+            }],
+            checkout_key: None,
+            offline_receipt_code: None,
+            customer_id: None,
+            redeem_loyalty_reward: false,
+        });
+        assert!(owner_res.is_ok(), "owner should bypass 25% offline discount cap");
+
+        // Dead-letter sale must still subtract pending stock on catalog refresh
+        let ck = owner_res.unwrap().entry.checkout_key;
+        store
+            .db()
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE offline_outbox SET status = 'dead_letter' WHERE checkout_key = ?1",
+                    params![ck],
+                )
+            })
+            .unwrap();
+        store
+            .cache_snapshot(
+                LocalScopeInput {
+                    scope_key: "t-own:o1".to_string(),
+                    user_role: "owner".to_string(),
+                    ..sample_scope()
+                },
+                vec![sample_product(&prod_id, "8991009", "Teh", 10)],
+                vec![],
+                None,
+            )
+            .unwrap();
+        let fetched = store
+            .get_products_by_ids("t-own:o1", &[prod_id.clone()])
+            .unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].effective_stock, 9);
+
+        // Warehouse cannot checkout offline
+        let mut wh_scope = sample_scope();
+        wh_scope.scope_key = "t-wh:o1".to_string();
+        wh_scope.user_role = "warehouse".to_string();
+        store
+            .cache_full_snapshot(
+                wh_scope,
+                vec![sample_product(&prod_id, "8991009", "Teh", 10)],
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .unwrap();
+        let wh_err = store
+            .checkout_cash(OfflineCashCheckoutInput {
+                scope_key: "t-wh:o1".to_string(),
+                cashier_name: "Gudang".to_string(),
+                total_amount: 10_000.0,
+                discount: 0.0,
+                payment_received: 10_000.0,
+                change_given: 0.0,
+                items: vec![OutboxSaleItemPayload {
+                    product_id: Some(prod_id),
+                    is_manual: false,
+                    custom_name: None,
+                    barcode: Some("8991009".to_string()),
+                    name: Some("Teh".to_string()),
+                    quantity: 1.0,
+                    unit_price: 10_000.0,
+                    subtotal: 10_000.0,
+                }],
+                checkout_key: None,
+                offline_receipt_code: None,
+                customer_id: None,
+                redeem_loyalty_reward: false,
+            })
+            .unwrap_err();
+        assert!(wh_err.contains("Gudang"));
     }
 }

@@ -25,6 +25,7 @@ import {
   LayoutGrid,
 } from 'lucide-react';
 import type { PricingTier } from '@/types/api';
+import { extractApiError } from '@/lib/api/client';
 import {
   LOYALTY_SETTINGS_EVENT,
   LOYALTY_SETTINGS_STORAGE_KEY,
@@ -476,8 +477,8 @@ export default function AdminWorkspace({
         setSelectedTiersProduct(null);
         fetchProducts();
       } else {
-        const err = await res.json();
-        setTiersError(err.error || 'Gagal menyimpan tingkatan harga.');
+        const err = await res.json().catch(() => ({}));
+        setTiersError(extractApiError(err, 'Gagal menyimpan tingkatan harga.').message);
       }
     } catch {
       setTiersError('Koneksi database bermasalah.');

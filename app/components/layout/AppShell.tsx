@@ -247,7 +247,7 @@ export default function AppShell({
       void fetchOwnerNotifications();
     }, 0);
     return () => clearTimeout(kick);
-  }, [isManager, fetchOwnerNotifications]);
+  }, [isManager, activeOutletId, fetchOwnerNotifications]);
 
   const handleNotificationAction = useCallback(
     async (id: string, action: 'mark_read' | 'approve' | 'reject') => {
@@ -1196,7 +1196,10 @@ export default function AppShell({
         </div>
       </header>
 
-      <SubscriptionBanner subscription={resolvedSubscription} />
+      <SubscriptionBanner
+        subscription={resolvedSubscription}
+        isOwner={isOwnerRole(userRole)}
+      />
 
       {/* Main Content Workspace */}
       <main id="pos-main-content" role="main" className="flex-1 min-h-0 flex overflow-hidden p-2 md:p-3.5 gap-2 md:gap-3.5">

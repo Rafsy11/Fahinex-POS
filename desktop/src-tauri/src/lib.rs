@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use sqlite_wal::SqliteWalDb;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use system::SystemProfile;
@@ -42,6 +42,7 @@ use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::webview::PageLoadEvent;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, Url, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -72,11 +73,14 @@ const DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS: &[&str] = &[
     "allow-outbox-delete-sale",
     "allow-outbox-summary",
     "allow-get-kiosk-state",
+    "allow-set-kiosk-mode",
+    "allow-exit-app-with-pin",
     "allow-get-autostart-status",
     "allow-offline-get-bootstrap",
     "allow-offline-cache-snapshot",
     "allow-offline-search-products",
     "allow-offline-lookup-barcode",
+    "allow-offline-get-products-by-ids",
     "allow-offline-checkout-cash",
     "allow-offline-get-local-daily-report",
     "allow-offline-sync-login",
@@ -88,6 +92,7 @@ const DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS: &[&str] = &[
     "allow-update-customer-display",
     "allow-clear-customer-display",
     "allow-list-monitors",
+    "allow-get-secondary-display-open",
     "allow-toggle-secondary-display",
     "allow-list-barcode-devices",
     "allow-start-barcode-listener",
@@ -133,6 +138,29 @@ pub(crate) struct AppState {
     pub(crate) app_exiting: AtomicBool,
     pub(crate) cart_handoff: Mutex<Option<OfflineCartHandoff>>,
     pub(crate) online_checkout_busy: AtomicBool,
+    pub(crate) online_checkout_busy_since_ms: AtomicI64,
+    pub(crate) quit_request_at_ms: AtomicI64,
+}
+
+const CHECKOUT_BUSY_TTL_MS: i64 = 30_000;
+const QUIT_REQUEST_TTL_MS: i64 = 120_000;
+const WATCHDOG_EMIT_YIELD_MS: u64 = 180;
+
+fn is_remote_quit_authorized(requested_at_ms: i64, now_ms: i64) -> bool {
+    requested_at_ms > 0 && now_ms.saturating_sub(requested_at_ms) <= QUIT_REQUEST_TTL_MS
+}
+
+fn is_online_checkout_busy_effective(busy: bool, since_ms: i64, now_ms: i64) -> bool {
+    busy && since_ms > 0 && now_ms.saturating_sub(since_ms) <= CHECKOUT_BUSY_TTL_MS
+}
+
+fn is_watchdog_non_failover_route(url: &Url) -> bool {
+    let path = url.path();
+    path.starts_with("/login")
+        || path.starts_with("/signup")
+        || path.starts_with("/superadmin")
+        || path.starts_with("/forgot-password")
+        || path.starts_with("/reset-password")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,11 +213,7 @@ fn evaluate_watchdog_step(
     checkout_busy: bool,
 ) -> (u32, WatchdogDecision) {
     if is_error_page {
-        return if checkout_busy {
-            (prev_failures, WatchdogDecision::Noop)
-        } else {
-            (0, WatchdogDecision::SwitchToOffline)
-        };
+        return (0, WatchdogDecision::SwitchToOffline);
     }
 
     if server_ok {
@@ -587,7 +611,20 @@ fn spawn_online_server_watchdog(app: AppHandle) {
                 }
 
                 let is_error_page = is_browser_error_url(&current_url);
-                let checkout_busy = state.online_checkout_busy.load(Ordering::SeqCst);
+                if !is_error_page
+                    && !matches!(current_url.scheme(), "http" | "https")
+                {
+                    consecutive_failures = 0;
+                    continue;
+                }
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let raw_busy = state.online_checkout_busy.load(Ordering::SeqCst);
+                let busy_since = state.online_checkout_busy_since_ms.load(Ordering::SeqCst);
+                let checkout_busy = is_online_checkout_busy_effective(raw_busy, busy_since, now_ms);
+                if raw_busy && !checkout_busy {
+                    state.online_checkout_busy.store(false, Ordering::SeqCst);
+                    state.online_checkout_busy_since_ms.store(0, Ordering::SeqCst);
+                }
 
                 let health = if is_error_page {
                     ServerHealthResult {
@@ -645,6 +682,19 @@ fn spawn_online_server_watchdog(app: AppHandle) {
                         );
                     }
                     WatchdogDecision::SwitchToOffline => {
+                        if !is_error_page && is_watchdog_non_failover_route(&current_url) {
+                            let _ = app.emit(
+                                "fahinex://server-health",
+                                ServerHealthEvent {
+                                    reachable: false,
+                                    consecutive_failures: WATCHDOG_FAIL_THRESHOLD,
+                                    switching_to_offline: false,
+                                    status: health.status,
+                                    message: health.message,
+                                },
+                            );
+                            continue;
+                        }
                         let _ = app.emit(
                             "fahinex://server-health",
                             ServerHealthEvent {
@@ -662,7 +712,11 @@ fn spawn_online_server_watchdog(app: AppHandle) {
                                 health.message
                             ),
                         );
+                        if !is_error_page {
+                            std::thread::sleep(Duration::from_millis(WATCHDOG_EMIT_YIELD_MS));
+                        }
                         state.online_checkout_busy.store(false, Ordering::SeqCst);
+                        state.online_checkout_busy_since_ms.store(0, Ordering::SeqCst);
                         if let Err(err) = navigate_window_to_offline_pos(&window, true) {
                             state.logger.warn(
                                 "watchdog",
@@ -691,6 +745,12 @@ fn dispatch_kiosk_exit_request(app: &AppHandle, action: &str) {
             "settings" => "settings",
             _ => "kiosk",
         };
+        if safe_action == "quit" {
+            let state = app.state::<AppState>();
+            state
+                .quit_request_at_ms
+                .store(chrono::Utc::now().timestamp_millis(), Ordering::SeqCst);
+        }
         let _ = window.eval(&format!(
             "window.dispatchEvent(new CustomEvent('fahinex-kiosk-exit-request', {{ detail: {{ action: '{safe_action}' }} }}));"
         ));
@@ -917,6 +977,11 @@ fn save_desktop_config(
 
     if saved.customer_display_mode != CustomerDisplayMode::SecondaryWindow {
         close_secondary_display_window(&app);
+    } else if let Err(err) = toggle_secondary_display(true, app.clone()) {
+        state.logger.warn(
+            "customer_display",
+            &format!("Gagal membuka layar pelanggan kedua saat simpan konfigurasi: {err}"),
+        );
     }
 
     if let Err(err) = apply_barcode_listener_config(&app, &state, &saved, None) {
@@ -1013,6 +1078,7 @@ fn open_offline_pos(
 ) -> Result<(), String> {
     let from_failover = reason.as_deref() == Some("failover");
     state.online_checkout_busy.store(false, Ordering::SeqCst);
+    state.online_checkout_busy_since_ms.store(0, Ordering::SeqCst);
     state.logger.info(
         "offline_switch",
         &format!(
@@ -1031,6 +1097,14 @@ fn offline_stage_cart_handoff(
 ) -> Result<(), String> {
     if let Some(busy) = checkout_busy {
         state.online_checkout_busy.store(busy, Ordering::SeqCst);
+        state.online_checkout_busy_since_ms.store(
+            if busy {
+                chrono::Utc::now().timestamp_millis()
+            } else {
+                0
+            },
+            Ordering::SeqCst,
+        );
     }
     if let Some(mut payload) = handoff {
         if payload.items.len() > CART_HANDOFF_MAX_ITEMS {
@@ -1326,14 +1400,36 @@ fn clear_kiosk_pin(current_pin: String, state: State<'_, AppState>) -> Result<Ki
 #[tauri::command]
 fn exit_app_with_pin(
     pin: Option<String>,
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let (kiosk_active, pin_expected) = state
+    let (kiosk_active, pin_expected, shortcut_guard) = state
         .config
         .lock()
-        .map(|cfg| (cfg.kiosk_mode, cfg.kiosk_pin_enabled))
+        .map(|cfg| (cfg.kiosk_mode, cfg.kiosk_pin_enabled, cfg.kiosk_shortcut_guard))
         .map_err(|_| "Gagal membaca state kiosk desktop.".to_string())?;
+    let pin_configured = is_pin_configured_safe(&state.kiosk_pin, pin_expected, &state.logger);
+    let is_local = window
+        .url()
+        .ok()
+        .is_some_and(|u| is_local_bundled_origin(&u));
+    if !is_local {
+        let requested_at = state.quit_request_at_ms.load(Ordering::SeqCst);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if !is_remote_quit_authorized(requested_at, now_ms) {
+            return Err(
+                "Permintaan keluar hanya dapat dipicu dari aplikasi desktop atau ikon Tray."
+                    .to_string(),
+            );
+        }
+    }
+    if kiosk_active && shortcut_guard && !pin_configured && !is_local {
+        return Err(
+            "Mode Kiosk aktif tanpa PIN. Gunakan ikon Tray untuk keluar dari aplikasi."
+                .to_string(),
+        );
+    }
     verify_kiosk_exit_if_required(
         kiosk_active,
         false,
@@ -1342,6 +1438,7 @@ fn exit_app_with_pin(
         &state.kiosk_pin,
         &state.logger,
     )?;
+    state.quit_request_at_ms.store(0, Ordering::SeqCst);
     cleanup_on_exit(&app, &state);
     app.exit(0);
     Ok(())
@@ -1465,6 +1562,18 @@ async fn offline_lookup_barcode(
 }
 
 #[tauri::command]
+async fn offline_get_products_by_ids(
+    scope_key: String,
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<LocalProductRecord>, String> {
+    let catalog = state.catalog.clone();
+    tauri::async_runtime::spawn_blocking(move || catalog.get_products_by_ids(&scope_key, &ids))
+        .await
+        .map_err(|err| format!("Task offline_get_products_by_ids gagal: {err}"))?
+}
+
+#[tauri::command]
 async fn offline_checkout_cash(
     input: OfflineCashCheckoutInput,
     state: State<'_, AppState>,
@@ -1537,6 +1646,7 @@ async fn offline_sync_logout(
         *slot = None;
     }
     state.online_checkout_busy.store(false, Ordering::SeqCst);
+    state.online_checkout_busy_since_ms.store(0, Ordering::SeqCst);
     let sync = state.sync.clone();
     tauri::async_runtime::spawn_blocking(move || sync.logout(server_url.as_deref()))
         .await
@@ -1747,6 +1857,11 @@ fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
 }
 
 #[tauri::command]
+fn get_secondary_display_open(app: AppHandle) -> bool {
+    app.get_webview_window(CUSTOMER_DISPLAY_LABEL).is_some()
+}
+
+#[tauri::command]
 fn toggle_secondary_display(open: bool, app: AppHandle) -> Result<bool, String> {
     if !open {
         close_secondary_display_window(&app);
@@ -1899,6 +2014,7 @@ fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                     let state = app.state::<AppState>();
                     state.online_checkout_busy.store(false, Ordering::SeqCst);
+                    state.online_checkout_busy_since_ms.store(0, Ordering::SeqCst);
                     let _ = navigate_window_to_offline_pos(&window, false);
                     let _ = window.unminimize();
                     let _ = window.show();
@@ -2020,21 +2136,26 @@ pub fn run() {
                     let app_handle = window.app_handle();
                     let state = app_handle.state::<AppState>();
                     let exiting = state.app_exiting.load(Ordering::SeqCst);
-                    let should_block = state
+                    let (should_block, pin_configured) = state
                         .config
                         .lock()
                         .map(|cfg| {
-                            let pin_configured = is_pin_configured_safe(
+                            let has_pin = is_pin_configured_safe(
                                 &state.kiosk_pin,
                                 cfg.kiosk_pin_enabled,
                                 &state.logger,
                             );
-                            kiosk::should_block_close(&cfg, pin_configured, exiting)
+                            (
+                                kiosk::should_block_close(&cfg, has_pin, exiting),
+                                has_pin,
+                            )
                         })
-                        .unwrap_or(false);
+                        .unwrap_or((false, false));
                     if should_block {
                         api.prevent_close();
-                        dispatch_kiosk_exit_request(app_handle, "quit");
+                        if pin_configured {
+                            dispatch_kiosk_exit_request(app_handle, "quit");
+                        }
                     } else {
                         cleanup_on_exit(app_handle, &state);
                     }
@@ -2142,6 +2263,8 @@ pub fn run() {
                 app_exiting: AtomicBool::new(false),
                 cart_handoff: Mutex::new(None),
                 online_checkout_busy: AtomicBool::new(false),
+                online_checkout_busy_since_ms: AtomicI64::new(0),
+                quit_request_at_ms: AtomicI64::new(0),
             });
 
             {
@@ -2191,7 +2314,25 @@ pub fn run() {
             .initialization_script(&kiosk::kiosk_initialization_script(
                 initial_guard,
                 initial_raw_hid_pinned,
-            ));
+            ))
+            .on_page_load(|window, payload| {
+                if payload.event() != PageLoadEvent::Finished {
+                    return;
+                }
+                let state = window.app_handle().state::<AppState>();
+                let (guard_active, raw_hid_pinned) = state
+                    .config
+                    .lock()
+                    .map(|cfg| {
+                        (
+                            kiosk::is_guard_active(&cfg),
+                            cfg.barcode_hid_mode == BarcodeCaptureMode::RawHid,
+                        )
+                    })
+                    .unwrap_or((false, false));
+                kiosk::sync_guard_to_window(&window, guard_active);
+                kiosk::sync_raw_hid_pinned_to_window(&window, raw_hid_pinned);
+            });
 
             if let Some(icon) = app.default_window_icon() {
                 builder = builder.icon(icon.clone())?;
@@ -2222,6 +2363,15 @@ pub fn run() {
                     logger.warn(
                         "barcode_hid",
                         &format!("Listener barcode startup warning: {err}"),
+                    );
+                }
+            }
+
+            if config_for_window.customer_display_mode == CustomerDisplayMode::SecondaryWindow {
+                if let Err(err) = toggle_secondary_display(true, app.handle().clone()) {
+                    logger.warn(
+                        "customer_display",
+                        &format!("Gagal membuka layar pelanggan kedua saat startup: {err}"),
                     );
                 }
             }
@@ -2266,6 +2416,7 @@ pub fn run() {
             offline_cache_snapshot,
             offline_search_products,
             offline_lookup_barcode,
+            offline_get_products_by_ids,
             offline_checkout_cash,
             offline_get_local_daily_report,
             offline_sync_login,
@@ -2277,6 +2428,7 @@ pub fn run() {
             update_customer_display,
             clear_customer_display,
             list_monitors,
+            get_secondary_display_open,
             toggle_secondary_display,
             list_barcode_devices,
             start_barcode_listener,
@@ -2640,15 +2792,27 @@ mod tests {
             evaluate_watchdog_step(1, false, false, false),
             (0, WatchdogDecision::SwitchToOffline)
         );
-        // Error page switches immediately when idle, defers while checkout is busy
+        // Error page always switches immediately even if checkout busy flag got orphaned
         assert_eq!(
             evaluate_watchdog_step(0, true, false, true),
-            (0, WatchdogDecision::Noop)
+            (0, WatchdogDecision::SwitchToOffline)
         );
         assert_eq!(
             evaluate_watchdog_step(0, true, false, false),
             (0, WatchdogDecision::SwitchToOffline)
         );
+        // Checkout busy TTL expires after 30s
+        assert!(is_online_checkout_busy_effective(true, 10_000, 35_000));
+        assert!(!is_online_checkout_busy_effective(true, 10_000, 45_000));
+        assert!(!is_online_checkout_busy_effective(false, 10_000, 12_000));
+        // Non-POS auth/superadmin routes must not auto-failover to offline POS
+        assert!(is_watchdog_non_failover_route(&Url::parse("http://localhost:3000/login").unwrap()));
+        assert!(is_watchdog_non_failover_route(&Url::parse("http://localhost:3000/superadmin").unwrap()));
+        assert!(!is_watchdog_non_failover_route(&Url::parse("http://localhost:3000/").unwrap()));
+        // Remote quit requires active host-initiated quit request window
+        assert!(!is_remote_quit_authorized(0, 50_000));
+        assert!(is_remote_quit_authorized(50_000, 100_000));
+        assert!(!is_remote_quit_authorized(50_000, 50_000 + QUIT_REQUEST_TTL_MS + 1));
     }
 
     #[test]
@@ -2690,5 +2854,22 @@ mod tests {
                 .is_none()
         );
         assert!(slot_expired.is_none());
+    }
+
+    #[test]
+    fn dynamic_remote_permissions_include_kiosk_toggle_and_pin_exit() {
+        assert!(DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS.contains(&"allow-set-kiosk-mode"));
+        assert!(DYNAMIC_REMOTE_OPERATIONAL_PERMISSIONS.contains(&"allow-exit-app-with-pin"));
+    }
+
+    #[test]
+    fn close_requested_blocks_without_pin_when_shortcut_guard_active() {
+        let mut cfg = DesktopConfig::default();
+        cfg.kiosk_mode = true;
+        cfg.kiosk_shortcut_guard = true;
+        // Close must be blocked even when PIN is not configured, and caller skips quit dispatch
+        assert!(kiosk::should_block_close(&cfg, false, false));
+        assert!(kiosk::should_block_close(&cfg, true, false));
+        assert!(!kiosk::should_block_close(&cfg, false, true));
     }
 }

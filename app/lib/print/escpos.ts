@@ -111,8 +111,23 @@ export function generateEscPosCommands(
   text += padLine('TOTAL', formatRp(data.total), width) + '\n';
   text += `${ESC}E\x00`;
 
-  if (data.discount && data.discount > 0) {
-    text += padLine('Hemat', formatRp(data.discount), width) + '\n';
+  if ((data.discount && data.discount > 0) || (data.loyalty_reward_discount && data.loyalty_reward_discount > 0)) {
+    const subTotalVal =
+      data.total + (data.discount || 0) + (data.loyalty_reward_discount || 0);
+    text += padLine('Subtotal', formatRp(subTotalVal), width) + '\n';
+    if (data.discount && data.discount > 0) {
+      text += padLine('Diskon', `-${formatRp(data.discount)}`, width) + '\n';
+    }
+    if (data.loyalty_reward_discount && data.loyalty_reward_discount > 0) {
+      text += padLine('Reward Member', `-${formatRp(data.loyalty_reward_discount)}`, width) + '\n';
+    }
+  }
+
+  if (data.customer_name) {
+    text += padLine('Member', stripControlBytes(data.customer_name, Math.max(10, width - 8)), width) + '\n';
+    if (typeof data.loyalty_stamp_balance === 'number' && typeof data.loyalty_stamps_target === 'number') {
+      text += padLine('Stempel', `${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}`, width) + '\n';
+    }
   }
 
   if (method === 'SPLIT') {

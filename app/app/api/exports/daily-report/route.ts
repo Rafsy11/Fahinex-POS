@@ -67,7 +67,8 @@ export async function GET(req: NextRequest) {
                 COALESCE(u.full_name, u.username, 'Kasir') AS cashier_name,
                 s.payment_method,
                 s.subtotal::float AS subtotal,
-                s.discount::float AS discount,
+                (s.discount + COALESCE(s.loyalty_reward_discount, 0))::float AS discount,
+                COALESCE(s.loyalty_reward_discount, 0)::float AS loyalty_reward_discount,
                 s.total_amount::float AS total_amount,
                 s.status
          FROM warung.sales s

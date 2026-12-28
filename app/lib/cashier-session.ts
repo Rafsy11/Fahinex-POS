@@ -1,4 +1,11 @@
-import type { PoolClient } from 'pg';
+import type { QueryResultRow } from 'pg';
+
+export interface ShiftQueryClient {
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[]
+  ): Promise<{ rows: R[] }>;
+}
 
 export interface ShiftExpectedCashInput {
   startingCash: number;
@@ -65,7 +72,7 @@ export function calculateShiftExpectedCash(input: ShiftExpectedCashInput): numbe
  * const summary = await queryShiftCashSummary(client, sessionId, startingCash);
  */
 export async function queryShiftCashSummary(
-  client: PoolClient,
+  client: ShiftQueryClient,
   sessionId: string,
   startingCash: number
 ): Promise<ShiftCashSummary> {

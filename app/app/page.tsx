@@ -34,12 +34,14 @@ import {
 } from '@/lib/pos/cart-stock';
 import {
   clearProductCache,
+  getAllCachedProducts,
   getProductByBarcodeLocal,
   refreshProductCache,
   setDesktopDiscountsSnapshot,
   setDesktopScopeContext,
   setDesktopStoreSettingsSnapshot,
   setProductCacheScope,
+  subscribeProductCache,
 } from '@/lib/cache/product-cache';
 import {
   buildOfflineScopeKey,
@@ -98,7 +100,6 @@ import type { ExpiringProductItem } from '@/components/pos/ExpiryAlertModal';
 import type { LowStockAlertItem } from '@/components/pos/LowStockAlertModal';
 import { classifyStockLevel } from '@/lib/pos/stock-alerts';
 import { jakartaDate } from '@/lib/date';
-import { getAllCachedProducts } from '@/lib/cache/product-cache';
 
 const AdminWorkspace = dynamic(() => import('@/components/pos/AdminWorkspace'), { ssr: false });
 const WarehouseStockView = dynamic(() => import('@/components/pos/WarehouseStockView'), { ssr: false });
@@ -348,9 +349,17 @@ export default function PosDashboard() {
   const [expiringItems, setExpiringItems] = useState<ExpiringProductItem[]>([]);
   const [showExpiryModal, setShowExpiryModal] = useState(false);
   const expiryPromptedScopeRef = useRef('');
+  const expiryShownThisLoadRef = useRef('');
   const [lowStockAlertItems, setLowStockAlertItems] = useState<LowStockAlertItem[]>([]);
   const [showLowStockModal, setShowLowStockModal] = useState(false);
   const lowStockPromptedScopeRef = useRef('');
+  const [catalogVersion, setCatalogVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeProductCache(() => {
+      setCatalogVersion(v => v + 1);
+    });
+  }, []);
 
   const fetchExpiringAlertItems = useCallback(async () => {
     if (inFlightExpiringRef.current) return inFlightExpiringRef.current;
@@ -587,8 +596,11 @@ export default function PosDashboard() {
         setSelectedCustomer(null);
         setRedeemLoyaltyReward(false);
         setPendingPrintReceipt(null);
+        outletIdRef.current = targetOutletId;
+        lastReceiptRef.current = null;
         setOutletId(targetOutletId);
         expiryPromptedScopeRef.current = '';
+        expiryShownThisLoadRef.current = '';
         setShowExpiryModal(false);
         clearProductCache();
         setDesktopScopeContext({
@@ -667,6 +679,7 @@ export default function PosDashboard() {
       // ignore storage errors
     }
     expiryPromptedScopeRef.current = scopeKey;
+    expiryShownThisLoadRef.current = scopeKey;
     setShowExpiryModal(true);
   }, [userId, tenantId, outletId, checkingSession, activeSession, pendingQrisSale, quickAddBarcode, expiringItems.length]);
 
@@ -675,7 +688,7 @@ export default function PosDashboard() {
     if (!userId || !isManagementRole(userRole) || checkingSession || !activeSession) return;
     if (showExpiryModal || pendingQrisSale || quickAddBarcode) return;
     const scopeKey = `${tenantId}:${outletId}`;
-    if (expiryPromptedScopeRef.current === scopeKey) return;
+    if (expiryShownThisLoadRef.current === scopeKey) return;
     if (lowStockPromptedScopeRef.current === scopeKey) return;
     const cached = getAllCachedProducts();
     const flagged = cached.filter(
@@ -694,7 +707,7 @@ export default function PosDashboard() {
     lowStockPromptedScopeRef.current = scopeKey;
     setLowStockAlertItems(flagged);
     setShowLowStockModal(true);
-  }, [userId, userRole, tenantId, outletId, checkingSession, activeSession, showExpiryModal, pendingQrisSale, quickAddBarcode]);
+  }, [userId, userRole, tenantId, outletId, checkingSession, activeSession, showExpiryModal, pendingQrisSale, quickAddBarcode, catalogVersion]);
 
   useDeferredEffect(() => {
     if (activeSession) {
@@ -912,11 +925,16 @@ export default function PosDashboard() {
   // Write-through debounced cart mirror into Tauri host memory for cross-origin failover
   useEffect(() => {
     if (!desktopRuntime) return;
+    if (pendingQrisSale) {
+      // Jangan mirror keranjang QRIS yang sudah terkirim agar tidak tertagih ganda sebagai tunai saat failover.
+      void stageCartToDesktop([], 0, true);
+      return;
+    }
     const timer = setTimeout(() => {
-      void stageCartToDesktop(cart, discount);
+      void stageCartToDesktop(cart, discount, false);
     }, 250);
     return () => clearTimeout(timer);
-  }, [desktopRuntime, cart, discount, tenantId, outletId, stageCartToDesktop]);
+  }, [desktopRuntime, cart, discount, tenantId, outletId, pendingQrisSale, stageCartToDesktop]);
 
   // ── Soft data refresh for Kasir header button (preserves active UI state) ───
   const handleSoftRefreshKasir = useCallback(async () => {
@@ -1031,6 +1049,19 @@ export default function PosDashboard() {
         stock_qty: localProd.stock_qty,
         auto_convert_stock: localProd.auto_convert_stock,
         effective_stock: localProd.effective_stock,
+        pricing_tiers: localProd.pricing_tiers?.map((t, idx) => ({
+          id: t.id ?? `${localProd.id}-tier-${idx}`,
+          product_id: t.product_id ?? localProd.id,
+          min_qty: Number(t.min_qty),
+          tier_price: Number(t.tier_price),
+          name: t.name,
+        })),
+        active_discount: localProd.active_discount
+          ? {
+              ...localProd.active_discount,
+              discount_value: Number(localProd.active_discount.discount_value),
+            }
+          : null,
       });
       if (result.cart !== cartRef.current) {
         applyCart(result.cart);
@@ -1168,6 +1199,10 @@ export default function PosDashboard() {
         return;
       }
       const { data } = await res.json();
+      if (Number(data?.sell_price ?? data?.price ?? 0) <= 0) {
+        showToast(`Harga jual "${data?.name || barcode}" belum diatur oleh Pemilik.`, 'warning');
+        return;
+      }
       applyWithData(data);
     } catch (err) {
       reportTransportFailure(err);
@@ -1528,6 +1563,7 @@ export default function PosDashboard() {
     }
     checkoutBusy.current = true;
     setPaying(true);
+    let enteredPendingQris = false;
     void stageCartToDesktop(cartRef.current, discountRef.current, true);
     try {
       const total       = cart.reduce((s, i) => s + i.subtotal, 0);
@@ -1668,6 +1704,22 @@ export default function PosDashboard() {
               })),
             });
           } catch (sqliteErr) {
+            const errMsg =
+              sqliteErr instanceof Error
+                ? sqliteErr.message
+                : String(sqliteErr ?? '');
+            const lowerErr = errMsg.toLowerCase();
+            const isInfraFallbackAllowed =
+              lowerErr.includes('tidak ditemukan di katalog lokal') ||
+              lowerErr.includes('belum siap') ||
+              lowerErr.includes('unpaired') ||
+              lowerErr.includes('ipc') ||
+              lowerErr.includes('tidak tersedia') ||
+              lowerErr.includes('scope');
+            if (!isInfraFallbackAllowed) {
+              showToast(`Gagal menyimpan transaksi offline: ${errMsg}`, 'error');
+              throw sqliteErr;
+            }
             console.warn('offlineCheckoutCash failed, attempting outbox enqueue fallback:', sqliteErr);
             try {
               await idbSaveOfflineSale(entry);
@@ -1679,9 +1731,7 @@ export default function PosDashboard() {
               const msg =
                 queueErr instanceof Error
                   ? queueErr.message
-                  : sqliteErr instanceof Error
-                    ? sqliteErr.message
-                    : 'Penyimpanan offline desktop belum siap.';
+                  : errMsg || 'Penyimpanan offline desktop belum siap.';
               showToast(`Gagal menyimpan transaksi offline: ${msg}`, 'error');
               throw queueErr;
             }
@@ -1704,6 +1754,9 @@ export default function PosDashboard() {
           change: change_given,
           timestamp: new Date(),
           offline_pending: true,
+          customer_name: selectedCustomer?.name ?? null,
+          customer_phone: selectedCustomer?.phone ?? null,
+          loyalty_reward_discount: 0,
         };
         lastReceiptRef.current = offlineReceipt;
         try { localStorage.setItem(receiptStorageKey, JSON.stringify(offlineReceipt)); } catch { /* ignore */ }
@@ -1716,6 +1769,8 @@ export default function PosDashboard() {
           });
         }
         applyCart([]);
+        setSelectedCustomer(null);
+        setRedeemLoyaltyReward(false);
         showToast(
           `Transaksi Tunai (${offlineCode}) disimpan di antrean offline. Sinkronisasi otomatis berjalan saat online.`,
           'warning'
@@ -1748,11 +1803,38 @@ export default function PosDashboard() {
           try { localStorage.removeItem(journalKey); } catch { /* ignore */ }
         }
         if (Array.isArray(err.items)) {
+          const cachedMap = new Map(getAllCachedProducts().map(p => [p.id, p]));
           applyCart(cartRef.current.map(item => {
             const index = payload.items.findIndex(row => 'product_id' in row && row.product_id === item.id);
             const corrected = err.items[index];
-            return corrected ? { ...item, price: corrected.unit_price, subtotal: Math.round(corrected.unit_price * item.qty * 100) / 100 } : item;
+            if (!corrected) return item;
+            const fresh = cachedMap.get(item.id);
+            const nextUnit = Number(corrected.unit_price);
+            return {
+              ...item,
+              price: nextUnit,
+              basePrice: fresh ? Number(fresh.sell_price) : item.basePrice,
+              pricingTiers: fresh?.pricing_tiers
+                ? fresh.pricing_tiers.map((t, idx) => ({
+                    id: t.id ?? `${item.id}-tier-${idx}`,
+                    product_id: t.product_id ?? item.id,
+                    min_qty: Number(t.min_qty),
+                    tier_price: Number(t.tier_price),
+                    name: t.name,
+                  }))
+                : item.pricingTiers,
+              activeDiscount: fresh
+                ? fresh.active_discount
+                  ? {
+                      ...fresh.active_discount,
+                      discount_value: Number(fresh.active_discount.discount_value),
+                    }
+                  : undefined
+                : item.activeDiscount,
+              subtotal: Math.round(nextUnit * item.qty * 100) / 100,
+            };
           }));
+          void refreshProductCache(true);
         }
         if (Array.isArray(err.stock_conflicts) && err.stock_conflicts.length > 0) {
           const conflictMap = new Map<string, ProductStockSnapshot>();
@@ -1779,6 +1861,7 @@ export default function PosDashboard() {
       if (data.status === 'voided') { try { localStorage.removeItem(journalKey); } catch { /* Existing journal safely replays the same sale. */ } showToast('Transaksi ini sudah dibatalkan. Mulai pembayaran kembali.', 'error'); return; }
 
       if (data.status === 'pending') {
+        enteredPendingQris = true;
         setPendingQrisSale({ id: data.saleId, transaction_code: data.transaction_code,
           total_amount: serverReceipt.total, original_amount: serverReceipt.total + (serverReceipt.discount || 0),
           discount: serverReceipt.discount, payment_received: serverReceipt.payment_received,
@@ -1830,7 +1913,11 @@ export default function PosDashboard() {
     } finally {
       checkoutBusy.current = false;
       setPaying(false);
-      void stageCartToDesktop(cartRef.current, discountRef.current, false);
+      void stageCartToDesktop(
+        enteredPendingQris ? [] : cartRef.current,
+        enteredPendingQris ? 0 : discountRef.current,
+        enteredPendingQris
+      );
     }
   }, [cart, paying, isOffline, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, stageCartToDesktop]);
 
@@ -2344,6 +2431,7 @@ export default function PosDashboard() {
               onRedeemLoyaltyRewardChange={setRedeemLoyaltyReward}
               loyaltyRewardDiscount={loyaltyRewardDiscount}
               onToast={showToast}
+              shortcutsEnabled={!isPaymentDrawerOpen}
             />
           </div>
 
@@ -2370,6 +2458,7 @@ export default function PosDashboard() {
               onToast={showToast}
               isMobileDrawer
               onCloseMobileDrawer={() => setIsPaymentDrawerOpen(false)}
+              shortcutsEnabled={isPaymentDrawerOpen}
             />
           )}
 

@@ -194,7 +194,8 @@ export default function OperationalExpensesTab({ onToast }: OperationalExpensesT
         onToast('Catatan pengeluaran dihapus.', 'success');
         void fetchExpenses(startDate, endDate);
       } else {
-        onToast('Gagal menghapus pengeluaran.', 'error');
+        const data = await res.json().catch(() => ({}));
+        onToast(extractApiError(data, 'Gagal menghapus pengeluaran.').message, 'error');
       }
     } catch {
       onToast('Koneksi bermasalah saat menghapus pengeluaran.', 'error');

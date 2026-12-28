@@ -508,6 +508,7 @@
             <input id="manual-price" type="number" min="1" step="1" required placeholder="5000">
           </div>
         </div>
+        <p id="manual-item-error" role="alert" class="dialog-inline-status is-error hidden"></p>
       </div>
       <div class="dialog-foot">
         <button type="button" id="btn-cancel-manual" class="btn">Batal</button>
@@ -576,6 +577,7 @@
           <button type="button" id="btn-sync-now" class="btn btn-primary">Sinkronkan Sekarang</button>
           <button type="button" id="btn-export-outbox-json" class="btn">Ekspor JSON</button>
         </div>
+        <p class="dialog-inline-status hidden" id="outbox-dialog-status" role="status" aria-live="polite"></p>
         <div class="hint" id="sync-status-message"></div>
       </section>
 
