@@ -19,13 +19,19 @@ import type { CartItem } from '@/types/pos';
 import type { HeldCart } from '@/lib/pos/held-carts';
 import type { PosLayoutMode } from '@/lib/store-settings-types';
 import {
+  getAllCachedProducts,
   refreshProductCache,
   subscribeProductCache,
   type CachedProduct,
 } from '@/lib/cache/product-cache';
 import CatalogProductCard from '@/components/pos/CatalogProductCard';
 import ModalDialog from '@/components/ui/ModalDialog';
-import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
+import CategoryCombobox from '@/components/ui/CategoryCombobox';
+import { extractApiError } from '@/lib/api/client';
+import {
+  mergeCategoryOptions,
+  sanitizeNumericFieldInput,
+} from '@/lib/pos/product-input-validation';
 
 const CameraScannerModal = dynamic(() => import('@/components/pos/CameraScannerModal'), {
   ssr: false,
@@ -46,6 +52,11 @@ export interface CatalogPosViewProps {
   onRestoreHeldCart?: (id: string) => void;
   onDeleteHeldCart?: (id: string) => void;
   onAddManualItem?: (item: CartItem) => void;
+  onSavedNewProduct?: (
+    product: { id: string; barcode: string; name: string; price: number; stock: number },
+    qty?: number
+  ) => void;
+  isOffline?: boolean;
 }
 
 /**
@@ -64,6 +75,8 @@ export default function CatalogPosView({
   onRestoreHeldCart,
   onDeleteHeldCart,
   onAddManualItem,
+  onSavedNewProduct,
+  isOffline = false,
 }: CatalogPosViewProps) {
   const [products, setProducts] = useState<CachedProduct[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,6 +95,29 @@ export default function CatalogPosView({
   const [manualPriceStr, setManualPriceStr] = useState('');
   const [manualQtyStr, setManualQtyStr] = useState('1');
   const [manualError, setManualError] = useState('');
+  const [submittingManual, setSubmittingManual] = useState(false);
+  const [saveToCatalog, setSaveToCatalog] = useState(false);
+  const [catalogBarcode, setCatalogBarcode] = useState('');
+  const [catalogCategory, setCatalogCategory] = useState('Umum');
+  const [catalogCostStr, setCatalogCostStr] = useState('');
+  const [catalogStockStr, setCatalogStockStr] = useState('10');
+
+  const categoryOptions = useMemo(
+    () => mergeCategoryOptions(getAllCachedProducts(), [catalogCategory]),
+    [catalogCategory]
+  );
+
+  const resetManualModal = useCallback((initialName = '') => {
+    setManualName(initialName);
+    setManualPriceStr('');
+    setManualQtyStr('1');
+    setManualError('');
+    setSaveToCatalog(false);
+    setCatalogBarcode('');
+    setCatalogCategory('Umum');
+    setCatalogCostStr('');
+    setCatalogStockStr('10');
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeProductCache(next => {
@@ -100,15 +136,12 @@ export default function CatalogPosView({
 
   useEffect(() => {
     const onAddNonBarcode = () => {
-      setManualName(query.trim());
-      setManualPriceStr('');
-      setManualQtyStr('1');
-      setManualError('');
+      resetManualModal(query.trim());
       setShowManualModal(true);
     };
     window.addEventListener('hotkey-add-non-barcode', onAddNonBarcode);
     return () => window.removeEventListener('hotkey-add-non-barcode', onAddNonBarcode);
-  }, [query]);
+  }, [query, resetManualModal]);
 
   const inCartById = useMemo(() => {
     const map = new Map<string, number>();
@@ -143,7 +176,19 @@ export default function CatalogPosView({
     updateScrollArrows();
     const ro = new ResizeObserver(() => updateScrollArrows());
     ro.observe(el);
-    return () => ro.disconnect();
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      const pixelDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      el.scrollLeft += pixelDelta;
+      updateScrollArrows();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      ro.disconnect();
+    };
   }, [categorySummaries, updateScrollArrows]);
 
   const filteredProducts = useMemo(() => {
@@ -187,9 +232,9 @@ export default function CatalogPosView({
     setQuery('');
   };
 
-  const handleSubmitManual = (e: React.FormEvent) => {
+  const handleSubmitManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onAddManualItem) return;
+    if (submittingManual) return;
     const name = manualName.trim();
     const price = parseInt(manualPriceStr, 10) || 0;
     const qty = parseInt(manualQtyStr, 10) || 0;
@@ -205,6 +250,74 @@ export default function CatalogPosView({
       setManualError('Jumlah harus minimal 1.');
       return;
     }
+
+    if (saveToCatalog) {
+      if (isOffline) {
+        setManualError('Menyimpan ke daftar produk memerlukan koneksi online.');
+        return;
+      }
+      const stockQty = parseInt(catalogStockStr, 10) || 0;
+      if (stockQty < qty) {
+        setManualError(`Stok awal harus bilangan bulat minimal ${qty} (sesuai qty keranjang).`);
+        return;
+      }
+      const costPrice = catalogCostStr ? parseInt(catalogCostStr, 10) || 0 : 0;
+      const generatedSku =
+        catalogBarcode.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
+      setSubmittingManual(true);
+      setManualError('');
+      try {
+        const res = await fetch('/api/products/quick-add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            barcode: generatedSku,
+            name,
+            sell_price: price,
+            cost_price: costPrice,
+            stock_qty: stockQty,
+            category: catalogCategory.trim() || 'Umum',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setManualError(extractApiError(data, 'Gagal menyimpan produk ke katalog.').message);
+          return;
+        }
+        const savedProduct = {
+          id: String(data.id),
+          barcode: String(data.barcode),
+          name: String(data.name),
+          price: Number(data.sell_price ?? price),
+          stock: Number(data.stock_qty ?? stockQty),
+        };
+        if (onSavedNewProduct) {
+          onSavedNewProduct(savedProduct, qty);
+        } else if (onAddManualItem) {
+          onAddManualItem({
+            id: savedProduct.id,
+            barcode: savedProduct.barcode,
+            name: savedProduct.name,
+            qty,
+            price: savedProduct.price,
+            subtotal: savedProduct.price * qty,
+            basePrice: savedProduct.price,
+            maxStock: Math.max(0, Math.floor(savedProduct.stock)),
+            directStock: Math.max(0, Math.floor(savedProduct.stock)),
+            autoConvertStock: 0,
+          });
+        }
+        setShowManualModal(false);
+        resetManualModal();
+      } catch {
+        setManualError('Koneksi bermasalah saat menyimpan produk baru.');
+      } finally {
+        setSubmittingManual(false);
+      }
+      return;
+    }
+
+    if (!onAddManualItem) return;
     const timestamp = Date.now();
     onAddManualItem({
       id: `custom-${timestamp}`,
@@ -215,10 +328,7 @@ export default function CatalogPosView({
       subtotal: price * qty,
     });
     setShowManualModal(false);
-    setManualName('');
-    setManualPriceStr('');
-    setManualQtyStr('1');
-    setManualError('');
+    resetManualModal();
   };
 
   return (
@@ -284,10 +394,7 @@ export default function CatalogPosView({
                 id="btn-catalog-manual-item"
                 type="button"
                 onClick={() => {
-                  setManualName(query.trim());
-                  setManualPriceStr('');
-                  setManualQtyStr('1');
-                  setManualError('');
+                  resetManualModal(query.trim());
                   setShowManualModal(true);
                 }}
                 className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container hover:bg-surface-container-high text-on-surface inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
@@ -303,10 +410,11 @@ export default function CatalogPosView({
                 id="btn-catalog-hold-cart"
                 type="button"
                 onClick={onHoldCart}
-                className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container hover:bg-surface-container-high text-on-surface inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
+                className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-outline-variant bg-surface-container hover:bg-surface-container-high text-on-surface inline-flex items-center justify-center gap-0 sm:gap-1.5 text-xs font-medium cursor-pointer transition-colors"
                 title="Tahan transaksi sementara"
+                aria-label="Tahan transaksi sementara"
               >
-                <PauseCircle size={14} className="text-on-surface-variant" aria-hidden="true" />
+                <PauseCircle size={14} className="text-on-surface-variant shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Tahan</span>
               </button>
             )}
@@ -370,7 +478,9 @@ export default function CatalogPosView({
           <div
             ref={catStripRef}
             onScroll={updateScrollArrows}
-            className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 fahinex-tab-scroller fahinex-tab-scroller--always-fade"
+            data-fade-left={canScrollLeft ? 'true' : 'false'}
+            data-fade-right={canScrollRight ? 'true' : 'false'}
+            className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 fahinex-tab-scroller fahinex-tab-scroller--controlled"
           >
             {categorySummaries.map(cat => {
               const selected = activeCategory === cat.name;
@@ -567,26 +677,35 @@ export default function CatalogPosView({
       <ModalDialog
         id="catalog-manual-item-dialog"
         open={showManualModal}
-        onClose={() => setShowManualModal(false)}
+        onClose={() => {
+          if (submittingManual) return;
+          setShowManualModal(false);
+          resetManualModal();
+        }}
+        dismissible={!submittingManual}
         title="Tambah Item Manual"
         subtitle="Untuk produk atau jasa tanpa barcode"
-        icon={<Plus size={18} aria-hidden="true" />}
-        maxWidth="24rem"
+        maxWidth="26rem"
         footer={
           <>
             <button
               type="button"
-              onClick={() => setShowManualModal(false)}
-              className="px-4 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold cursor-pointer"
+              disabled={submittingManual}
+              onClick={() => {
+                setShowManualModal(false);
+                resetManualModal();
+              }}
+              className="px-4 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold cursor-pointer disabled:opacity-40"
             >
               Batal
             </button>
             <button
               type="submit"
               form="catalog-manual-item-form"
-              className="px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold cursor-pointer"
+              disabled={submittingManual}
+              className="px-4 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
-              Tambah ke Keranjang
+              {submittingManual ? 'Menyimpan...' : 'Tambah ke Keranjang'}
             </button>
           </>
         }
@@ -646,6 +765,111 @@ export default function CatalogPosView({
                 className="min-h-[42px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none"
               />
             </div>
+          </div>
+          <div className="flex flex-col gap-2.5 rounded-xl bg-surface-container-low border border-outline-variant p-3">
+            <label
+              htmlFor="catalog-manual-save-catalog"
+              className={`inline-flex items-start gap-2.5 text-xs font-semibold select-none ${
+                isOffline ? 'text-on-surface-variant cursor-not-allowed' : 'text-on-surface cursor-pointer'
+              }`}
+            >
+              <input
+                id="catalog-manual-save-catalog"
+                type="checkbox"
+                checked={saveToCatalog}
+                disabled={submittingManual || isOffline}
+                onChange={e => {
+                  const checked = e.target.checked;
+                  setSaveToCatalog(checked);
+                  setManualError('');
+                  if (checked) {
+                    const currentQty = parseInt(manualQtyStr, 10) || 1;
+                    setCatalogStockStr(String(Math.max(currentQty, 10)));
+                  }
+                }}
+                className="mt-0.5 w-4 h-4 accent-primary rounded border-outline-variant shrink-0"
+              />
+              <span className="flex flex-col gap-0.5">
+                <span>Sekalian masukkan ke daftar produk toko</span>
+                <span className="text-[11px] font-normal text-on-surface-variant">
+                  {isOffline
+                    ? 'Tersedia saat kembali online agar stok dan barcode tersinkronisasi.'
+                    : 'Aktifkan jika menu/barang ini akan dijual kembali dan perlu dicatat stoknya.'}
+                </span>
+              </span>
+            </label>
+
+            {saveToCatalog && !isOffline && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-outline-variant/60">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="catalog-manual-barcode" className="text-[11px] font-semibold text-on-surface-variant">
+                    Barcode / SKU (Opsional)
+                  </label>
+                  <input
+                    id="catalog-manual-barcode"
+                    type="text"
+                    maxLength={64}
+                    value={catalogBarcode}
+                    onChange={e => setCatalogBarcode(e.target.value.replace(/[\x00-\x1F\x7F]/g, ''))}
+                    placeholder="Kosong = SKU otomatis"
+                    disabled={submittingManual}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="catalog-manual-category" className="text-[11px] font-semibold text-on-surface-variant">
+                    Kategori
+                  </label>
+                  <CategoryCombobox
+                    id="catalog-manual-category"
+                    value={catalogCategory}
+                    onChange={setCatalogCategory}
+                    options={categoryOptions}
+                    placeholder="Umum"
+                    disabled={submittingManual}
+                    inputClassName="w-full bg-surface-dim border border-outline-variant rounded-lg pl-2.5 pr-8 py-2 text-xs text-on-surface focus:border-primary outline-none"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="catalog-manual-cost" className="text-[11px] font-semibold text-on-surface-variant">
+                    Harga Modal (Rp)
+                  </label>
+                  <input
+                    id="catalog-manual-cost"
+                    type="text"
+                    inputMode="numeric"
+                    value={catalogCostStr ? Number(catalogCostStr).toLocaleString('id-ID') : ''}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency' });
+                      setCatalogCostStr(res.digits);
+                    }}
+                    placeholder="0"
+                    disabled={submittingManual}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="catalog-manual-stock" className="text-[11px] font-semibold text-on-surface-variant">
+                    Stok Awal *
+                  </label>
+                  <input
+                    id="catalog-manual-stock"
+                    type="text"
+                    inputMode="numeric"
+                    required={saveToCatalog}
+                    value={catalogStockStr ? Number(catalogStockStr).toLocaleString('id-ID') : ''}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                      setCatalogStockStr(res.digits);
+                      setManualError('');
+                    }}
+                    placeholder="10"
+                    disabled={submittingManual}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono font-semibold text-on-surface focus:border-primary outline-none"
+                  />
+                </div>
+              </div>
+            )}
           </div>
           {manualError && (
             <p role="alert" className="text-xs font-medium text-error">

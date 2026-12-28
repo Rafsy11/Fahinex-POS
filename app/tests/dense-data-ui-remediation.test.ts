@@ -52,20 +52,23 @@ test('stock-movements API supports limit, offset, type, and search pagination', 
   assert.match(ui, /whitespace-nowrap/);
 });
 
-test('QuickPickPanel renders all categories with scroll arrows and progressive load-more', async () => {
-  const src = await readRepoFile('app/components/pos/QuickPickPanel.tsx');
-  assert.doesNotMatch(
-    src,
-    /localeCompare\(b,\s*'id-ID'\)\)\.slice\(0,\s*8\)/,
-    'QuickPickPanel must not silently drop categories past index 8'
-  );
-  assert.match(src, /fahinex-tab-scroller--always-fade/);
-  assert.match(src, /Geser kategori ke kiri/);
-  assert.match(src, /Geser kategori ke kanan/);
-  assert.match(src, /Tampilkan lebih banyak/);
+test('Retail CartTable removes quick-pick while CatalogPosView supports controlled fade, wheel scroll, and load-more', async () => {
+  const cartSrc = await readRepoFile('app/components/pos/CartTable.tsx');
+  assert.doesNotMatch(cartSrc, /btn-toggle-quick-pick/, 'CartTable must not render #btn-toggle-quick-pick');
+  assert.doesNotMatch(cartSrc, /QuickPickPanel/, 'CartTable must not import or render QuickPickPanel');
+  assert.match(cartSrc, /custom-item-save-catalog/, 'Manual item modal must offer save-to-catalog checkbox');
+
+  const catalogSrc = await readRepoFile('app/components/pos/CatalogPosView.tsx');
+  assert.match(catalogSrc, /fahinex-tab-scroller--controlled/);
+  assert.match(catalogSrc, /data-fade-left/);
+  assert.match(catalogSrc, /data-fade-right/);
+  assert.match(catalogSrc, /addEventListener\('wheel'/);
+  assert.match(catalogSrc, /Geser kategori ke kiri/);
+  assert.match(catalogSrc, /Geser kategori ke kanan/);
+  assert.match(catalogSrc, /Tampilkan lebih banyak/);
+  assert.match(catalogSrc, /catalog-manual-save-catalog/);
 
   const css = await readRepoFile('app/app/pos-workspace.css');
-  assert.match(css, /minmax\(min\(100%,\s*9\.75rem\),\s*1fr\)/);
   assert.match(css, /\.cart-toolbar-actions\s*\{\s*display:\s*grid;/);
 });
 

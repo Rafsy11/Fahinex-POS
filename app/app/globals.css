@@ -1791,9 +1791,12 @@ progress.login-spinner:indeterminate {
         linear-gradient(black, black) no-clip subtract,
         linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
         linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-      animation: fahinex-reveal-fade-start linear both, fahinex-hide-fade-end linear both;
-      animation-timeline: scroll(self inline);
-      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+      animation-name: fahinex-reveal-fade-start, fahinex-hide-fade-end;
+      animation-duration: auto, auto;
+      animation-timing-function: linear, linear;
+      animation-fill-mode: both, both;
+      animation-timeline: scroll(self inline), scroll(self inline);
+      animation-range: 0px var(--fade-size), calc(100% - var(--fade-size)) 100%;
     }
   }
 
@@ -1802,21 +1805,49 @@ progress.login-spinner:indeterminate {
       linear-gradient(black, black) no-clip subtract,
       linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
       linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-    animation: fahinex-reveal-fade-start linear both, fahinex-hide-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    animation-name: fahinex-reveal-fade-start, fahinex-hide-fade-end;
+    animation-duration: auto, auto;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range: 0px var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
 }
 
+.fahinex-tab-scroller--controlled {
+  --fade-start: 0px;
+  --fade-end: 0px;
+  scroll-snap-type: none;
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  transition: --fade-start 160ms ease, --fade-end 160ms ease;
+}
+
+.fahinex-tab-scroller--controlled[data-fade-left="true"] {
+  --fade-start: var(--fade-size);
+}
+
+.fahinex-tab-scroller--controlled[data-fade-right="true"] {
+  --fade-end: var(--fade-size);
+}
+
 @keyframes fahinex-reveal-fade-start {
-  to {
+  0% {
+    --fade-start: 0px;
+  }
+  100% {
     --fade-start: var(--fade-size);
   }
 }
 
 @keyframes fahinex-hide-fade-end {
-  from {
+  0% {
     --fade-end: var(--fade-size);
+  }
+  100% {
+    --fade-end: 0px;
   }
 }
 

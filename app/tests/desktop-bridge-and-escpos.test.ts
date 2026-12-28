@@ -1126,9 +1126,11 @@ test('desktop/ui/pos-app.js runs single-screen cash register, blocks logout with
 
   await new Promise(resolve => setTimeout(resolve, 30));
 
-  // Add catalog product, read scale weight (qty 2), and pay cash (no customer PII offline)
-  assert.equal(getEl('catalog-list').children.length, 1);
-  await getEl('catalog-list').children[0].dispatchAsync('click');
+  // Switch to Katalog view, add catalog product, read scale weight (qty 2), and pay cash (no customer PII offline)
+  assert.equal(source.includes('btn-toggle-quick-pick'), false);
+  await getEl('btn-layout-catalog').dispatchAsync('click');
+  assert.equal(getEl('catalog-view-grid').children.length, 1);
+  await getEl('catalog-view-grid').children[0].children[0].dispatchAsync('click');
   await getEl('btn-read-scale').dispatchAsync('click');
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(getEl('scale-weight-badge').textContent, '2.000 kg');
@@ -1145,7 +1147,7 @@ test('desktop/ui/pos-app.js runs single-screen cash register, blocks logout with
   // Last-sale banner displays change right after checkout and hides when next item is added
   assert.equal(getEl('last-sale-banner').classList.contains('hidden'), false);
   assert.equal(getEl('last-sale-change').textContent.includes('20.000'), true);
-  await getEl('catalog-list').children[0].dispatchAsync('click');
+  await getEl('catalog-view-grid').children[0].children[0].dispatchAsync('click');
   assert.equal(getEl('last-sale-banner').classList.contains('hidden'), true);
 
   // Open outbox modal -> daily summary rendered & logout hard-blocked while pending > 0

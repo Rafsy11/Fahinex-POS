@@ -1231,8 +1231,9 @@ export default function PosDashboard() {
   }, [applyCart, isOffline, reportTransportFailure, showToast]);
 
   // ── Quick Add Product → inject into cart after save ────────────────────────
-  const handleQuickAddSaved = useCallback((product: { id: string; barcode: string; name: string; price: number; stock: number }) => {
+  const handleQuickAddSaved = useCallback((product: { id: string; barcode: string; name: string; price: number; stock: number }, qty = 1) => {
     setQuickAddBarcode(null);
+    const safeQty = Math.max(1, Math.floor(qty));
     const stockInfo = computeEffectiveStock(product.stock, 0);
     applyCart([
       ...cartRef.current,
@@ -1240,9 +1241,9 @@ export default function PosDashboard() {
         id:       product.id,
         barcode:  product.barcode,
         name:     product.name,
-        qty:      1,
+        qty:      safeQty,
         price:    product.price,
-        subtotal: product.price,
+        subtotal: product.price * safeQty,
         basePrice: product.price,
         maxStock: stockInfo.maxStock,
         directStock: stockInfo.directStock,
@@ -1250,7 +1251,7 @@ export default function PosDashboard() {
       },
     ]);
     void refreshProductCache(true);
-    showToast(`"${product.name}" disimpan & ditambahkan ke keranjang.`, 'success');
+    showToast(`"${product.name}" disimpan ke daftar produk & ditambahkan ke keranjang.`, 'success');
   }, [applyCart, showToast]);
 
   // ── Barcode scan in Admin Mode ───────────────────────────────────────────────
@@ -2422,6 +2423,8 @@ export default function PosDashboard() {
               onRestoreHeldCart={handleRestoreHeldCart}
               onDeleteHeldCart={handleDeleteHeldCart}
               onAddManualItem={handleAddManualItem}
+              onSavedNewProduct={handleQuickAddSaved}
+              isOffline={isOffline}
             />
           ) : (
             <CartTable
@@ -2433,12 +2436,13 @@ export default function PosDashboard() {
               onRestoreHeldCart={handleRestoreHeldCart}
               onDeleteHeldCart={handleDeleteHeldCart}
               onScan={handleScan}
-              onDecrementProduct={handleDecrementProductById}
               onAddCatalogItemWithQty={handleAddCatalogItemWithQty}
               onRemove={handleRemove}
               onBulkRemove={handleBulkRemove}
               onChangeQty={handleChangeQty}
               onAddManualItem={handleAddManualItem}
+              onSavedNewProduct={handleQuickAddSaved}
+              isOffline={isOffline}
               onOpenCatalog={isManagementRole(userRole) ? () => {
                 setAdminInitialTab('products');
                 handleModeChange('admin');

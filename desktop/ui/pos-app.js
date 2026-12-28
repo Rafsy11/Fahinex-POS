@@ -11,7 +11,6 @@
   var SERVER_PROBE_INTERVAL_MS = 30000;
   var DELETE_CONFIRM_TIMEOUT_MS = 4000;
   var ESC_CLEAR_CONFIRM_MIN_ITEMS = 2;
-  var QUICK_PICK_STORAGE_KEY = 'pos_quick_pick_open';
   var HELD_CARTS_PREFIX = 'fahinex_offline_held_carts:';
   var LAYOUT_MODE_PREFIX = 'fahinex_offline_layout_mode:';
   var MAX_THUMB_CACHE_ENTRIES = 200;
@@ -50,7 +49,6 @@
     catalogCategory: 'Semua',
     layoutMode: 'retail',
     thumbCache: new Map(),
-    quickPickOpen: false,
     searchResults: [],
     searchSelectedIdx: -1,
     browseAllOpen: false,
@@ -134,9 +132,6 @@
     searchDropdown: document.getElementById('barcode-search-results-dropdown'),
     searchDropdownTitle: document.getElementById('search-dropdown-title'),
     searchDropdownList: document.getElementById('search-dropdown-list'),
-    btnToggleQuickPick: document.getElementById('btn-toggle-quick-pick'),
-    quickPickPanel: document.getElementById('quick-pick-panel'),
-    quickPickCategories: document.getElementById('quick-pick-categories'),
     btnLayoutRetail: document.getElementById('btn-layout-retail'),
     btnLayoutCatalog: document.getElementById('btn-layout-catalog'),
     panelPos: document.getElementById('panel-pos'),
@@ -150,7 +145,6 @@
     catalogOrderCartTitle: document.getElementById('catalog-order-cart-title'),
     catalogOrderCartBody: document.getElementById('catalog-order-cart-body'),
     btnCatalogClearCart: document.getElementById('btn-catalog-clear-cart'),
-    btnRefreshCatalog: document.getElementById('btn-refresh-catalog'),
     btnReadScale: document.getElementById('btn-read-scale'),
     scaleWeightBadge: document.getElementById('scale-weight-badge'),
     btnOpenManual: document.getElementById('btn-open-manual'),
@@ -158,8 +152,6 @@
     heldCartsStrip: document.getElementById('held-carts-quick-strip'),
     heldCartsLabel: document.getElementById('held-carts-label'),
     heldCartsList: document.getElementById('held-carts-list'),
-    catalogMeta: document.getElementById('catalog-meta'),
-    catalogList: document.getElementById('catalog-list'),
     lastSaleBanner: document.getElementById('last-sale-banner'),
     lastSaleCode: document.getElementById('last-sale-code'),
     lastSaleTotal: document.getElementById('last-sale-total'),
@@ -1188,36 +1180,6 @@
     }
   }
 
-  function renderQuickPickCategories() {
-    if (!el.quickPickCategories) return;
-    var catSet = { Semua: true };
-    var cats = ['Semua'];
-    for (var i = 0; i < state.catalog.length; i += 1) {
-      var c = String((state.catalog[i] && state.catalog[i].category) || '').trim();
-      if (c && !catSet[c]) {
-        catSet[c] = true;
-        cats.push(c);
-      }
-    }
-    if (!catSet[state.catalogCategory]) {
-      state.catalogCategory = 'Semua';
-    }
-    var pills = cats.map(function (cat) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'cat-pill chip-ellipsis-expand';
-      b.setAttribute('aria-pressed', cat === state.catalogCategory ? 'true' : 'false');
-      b.setAttribute('title', cat);
-      b.textContent = cat;
-      b.addEventListener('click', function () {
-        state.catalogCategory = cat;
-        renderCatalog();
-      });
-      return b;
-    });
-    el.quickPickCategories.replaceChildren.apply(el.quickPickCategories, pills);
-  }
-
   function getProductMonogram(name) {
     var cleaned = String(name || '')
       .replace(/[^A-Za-z0-9\s]+/g, ' ')
@@ -1267,11 +1229,8 @@
     if (el.btnLayoutCatalog) {
       el.btnLayoutCatalog.setAttribute('aria-pressed', mode === 'catalog' ? 'true' : 'false');
     }
-    if (el.btnToggleQuickPick) {
-      el.btnToggleQuickPick.classList.toggle('hidden', mode === 'catalog');
-    }
-    if (el.quickPickPanel) {
-      el.quickPickPanel.classList.toggle('hidden', mode === 'catalog' || !state.quickPickOpen);
+    if (el.btnClearCart) {
+      el.btnClearCart.classList.toggle('hidden', mode === 'catalog' || state.cart.length === 0);
     }
     if (el.cartTableHeader) {
       el.cartTableHeader.classList.toggle('hidden', mode === 'catalog');
@@ -1392,7 +1351,18 @@
     }
     var filtered = getFilteredCatalogViewProducts();
     if (el.catalogViewMeta) {
-      el.catalogViewMeta.textContent = filtered.length + ' produk';
+      el.catalogViewMeta.classList.remove('catalog-meta-warning');
+      var catalogIncomplete = Boolean(state.activeScope && state.activeScope.catalog_incomplete);
+      if (catalogIncomplete) {
+        var expectedTotal = Number(state.activeScope.catalog_expected_total || 0);
+        el.catalogViewMeta.textContent =
+          expectedTotal > 0
+            ? 'Katalog belum lengkap (' + state.catalog.length + '/' + expectedTotal + ')'
+            : 'Katalog belum lengkap (' + state.catalog.length + ' produk)';
+        el.catalogViewMeta.classList.add('catalog-meta-warning');
+      } else {
+        el.catalogViewMeta.textContent = filtered.length + ' produk';
+      }
     }
     if (filtered.length === 0) {
       var empty = document.createElement('div');
@@ -1515,138 +1485,24 @@
   }
 
   function renderCatalog() {
-    renderQuickPickCategories();
     if (state.layoutMode === 'catalog') {
       renderCatalogView();
     }
-    if (!state.paired) {
-      var info = document.createElement('div');
-      info.className = 'empty-state';
-      info.textContent =
-        'Belum terhubung ke akun toko — gunakan "Item Manual (Alt+N)" atau login di menu Sinkron.';
-      el.catalogList.replaceChildren(info);
-      el.catalogMeta.textContent = 'Belum terhubung';
-      return;
-    }
-
-    var filtered =
-      state.catalogCategory === 'Semua'
-        ? state.catalog
-        : state.catalog.filter(function (p) {
-            return String((p && p.category) || '').trim() === state.catalogCategory;
-          });
-
-    el.catalogMeta.classList.remove('catalog-meta-warning');
-    var catalogIncomplete = Boolean(state.activeScope && state.activeScope.catalog_incomplete);
-    if (catalogIncomplete) {
-      var expectedTotal = Number(state.activeScope.catalog_expected_total || 0);
-      var syncedTotal = state.catalog.length;
-      el.catalogMeta.textContent =
-        expectedTotal > 0
-          ? 'Katalog belum lengkap (' + syncedTotal + '/' + expectedTotal + ')'
-          : 'Katalog belum lengkap (' + syncedTotal + ' produk)';
-      el.catalogMeta.classList.add('catalog-meta-warning');
-    } else {
-      el.catalogMeta.textContent =
-        filtered.length >= OFFLINE_CATALOG_GRID_LIMIT
-          ? filtered.length + '+ produk · cari untuk lainnya'
-          : filtered.length + ' produk';
-    }
-    if (filtered.length === 0) {
-      var empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = 'Tidak ada produk di kategori ini.';
-      el.catalogList.replaceChildren(empty);
-      return;
-    }
-
-    var inCartById = getInCartQtyById();
-    var nodes = filtered.map(function (prod) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'quick-pick-card';
-      var rawPrice = Number(prod.sell_price || 0);
-      var unpriced = !Number.isFinite(rawPrice) || rawPrice <= 0;
-      var stock = Math.max(0, Math.floor(Number(prod.effective_stock || 0)));
-      var inCartQty = inCartById[prod.id] || 0;
-      var remaining = Math.max(0, stock - inCartQty);
-      var outOfStock = stock <= 0;
-      var atMax = !outOfStock && remaining <= 0;
-      if (outOfStock || atMax || unpriced) {
-        btn.disabled = true;
-      }
-
-      var top = document.createElement('span');
-      top.className = 'quick-pick-top';
-
-      var title = document.createElement('span');
-      title.className = 'quick-pick-name';
-      title.textContent = prod.name;
-      title.setAttribute('title', prod.name);
-      top.appendChild(title);
-
-      if (inCartQty > 0) {
-        var qtyBadge = document.createElement('span');
-        qtyBadge.className = 'quick-pick-qty-badge';
-        qtyBadge.textContent = inCartQty + 'x';
-        top.appendChild(qtyBadge);
-      }
-
-      var foot = document.createElement('span');
-      foot.className = 'quick-pick-foot';
-
-      var priceSpan = document.createElement('span');
-      priceSpan.className = 'quick-pick-price';
-      if (unpriced) {
-        priceSpan.textContent = 'Belum ada harga';
-      } else {
-        var preview = computeUnitPrice(
-          1,
-          rawPrice,
-          prod.pricing_tiers,
-          prod.active_discount
-        );
-        priceSpan.textContent = formatRp(preview.unitPrice);
-      }
-
-      var stockSpan = document.createElement('span');
-      stockSpan.className = 'quick-pick-stock';
-      if (outOfStock) {
-        stockSpan.className += ' is-out';
-        stockSpan.textContent = 'Habis';
-      } else if (atMax) {
-        stockSpan.className += ' is-max';
-        stockSpan.textContent = 'Maks (' + stock + ')';
-      } else {
-        stockSpan.textContent = 'Sisa ' + remaining;
-      }
-
-      foot.appendChild(priceSpan);
-      foot.appendChild(stockSpan);
-      btn.appendChild(top);
-      btn.appendChild(foot);
-
-      btn.addEventListener('click', function () {
-        addCatalogProductToCart(prod);
-      });
-      btn.addEventListener('contextmenu', function (ev) {
-        if (inCartQty <= 0) return;
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        decrementProductById(prod.id);
-      });
-      return btn;
-    });
-
-    el.catalogList.replaceChildren.apply(el.catalogList, nodes);
   }
 
-  function syncQuickPickVisibility() {
-    if (el.quickPickPanel) {
-      el.quickPickPanel.classList.toggle('hidden', !state.quickPickOpen);
-    }
-    if (el.btnToggleQuickPick) {
-      el.btnToggleQuickPick.setAttribute('aria-pressed', state.quickPickOpen ? 'true' : 'false');
-    }
+  function bindHorizontalWheelScroll(node) {
+    if (!node || typeof node.addEventListener !== 'function') return;
+    node.addEventListener(
+      'wheel',
+      function (ev) {
+        if (ev.ctrlKey || node.scrollWidth <= node.clientWidth) return;
+        if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+        ev.preventDefault();
+        var delta = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
+        node.scrollLeft += delta;
+      },
+      { passive: false }
+    );
   }
 
   function hideSearchDropdown() {
@@ -1929,7 +1785,9 @@
   function syncCartActionControls() {
     var hasItems = state.cart.length > 0;
     if (el.btnHoldCart) el.btnHoldCart.classList.toggle('hidden', !hasItems);
-    if (el.btnClearCart) el.btnClearCart.classList.toggle('hidden', !hasItems);
+    if (el.btnClearCart) {
+      el.btnClearCart.classList.toggle('hidden', state.layoutMode === 'catalog' || !hasItems);
+    }
   }
 
   function renderCart() {
@@ -3295,9 +3153,9 @@
       }
     });
 
-    // Quick-Pick toggle (persisted)
-    state.quickPickOpen = safeStorageGet(QUICK_PICK_STORAGE_KEY) === '1';
-    syncQuickPickVisibility();
+    // Dual-mode layout toggle & smooth wheel horizontal scrolling
+    bindHorizontalWheelScroll(el.catalogViewCategories);
+    bindHorizontalWheelScroll(el.heldCartsStrip);
     if (el.btnLayoutRetail) {
       el.btnLayoutRetail.addEventListener('click', function () {
         applyLayoutMode('retail', true);
@@ -3313,18 +3171,6 @@
         state.cart = [];
         state.discount = 0;
         renderCart();
-      });
-    }
-    if (el.btnToggleQuickPick) {
-      el.btnToggleQuickPick.addEventListener('click', function () {
-        state.quickPickOpen = !state.quickPickOpen;
-        safeStorageSet(QUICK_PICK_STORAGE_KEY, state.quickPickOpen ? '1' : '0');
-        syncQuickPickVisibility();
-      });
-    }
-    if (el.btnRefreshCatalog) {
-      el.btnRefreshCatalog.addEventListener('click', function () {
-        void refreshCatalog(el.searchInput.value);
       });
     }
 

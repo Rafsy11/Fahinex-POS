@@ -1106,21 +1106,6 @@ input[type="number"]::-webkit-inner-spin-button {
   border-color: var(--outline);
 }
 
-#btn-toggle-quick-pick {
-  color: var(--on-surface-variant);
-}
-
-#btn-toggle-quick-pick[aria-pressed="true"] {
-  background: var(--surface-container-highest);
-  border-color: var(--outline);
-  color: var(--on-surface);
-  font-weight: 600;
-}
-
-#btn-toggle-quick-pick[aria-pressed="true"] svg {
-  color: var(--on-surface);
-}
-
 .toolbar-btn-danger {
   background: var(--error-container);
   border-color: color-mix(in srgb, var(--error) 35%, transparent);
@@ -1231,25 +1216,6 @@ input[type="number"]::-webkit-inner-spin-button {
 .held-cart-delete-btn:hover {
   background: color-mix(in srgb, var(--error) 22%, transparent);
   color: var(--error);
-}
-
-/* Collapsible Quick-Pick Catalog Panel */
-#quick-pick-panel {
-  container: quick-pick / inline-size;
-  padding: 0.625rem 0.75rem;
-  border-bottom: 1px solid var(--outline-variant);
-  background: var(--surface-dim);
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  flex-shrink: 0;
-}
-
-.quick-pick-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
 }
 
 .quick-pick-cats {

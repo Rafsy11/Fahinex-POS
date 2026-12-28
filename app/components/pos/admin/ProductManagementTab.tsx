@@ -1276,28 +1276,8 @@ export default function ProductManagementTab({
                       <div className="max-w-[7.25rem] truncate" title={prod.barcode}>{prod.barcode}</div>
                     </td>
                     <td className="py-2.5 px-2 font-medium">
-                      <div className="flex items-start gap-2.5 max-w-[15rem] xl:max-w-[17.5rem]">
-                        {prod.has_image && prod.image_version ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={`/api/products/${prod.id}/image?v=${encodeURIComponent(prod.image_version)}`}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                            width={36}
-                            height={27}
-                            className="w-9 h-[27px] rounded object-cover border border-outline-variant shrink-0 mt-0.5 bg-surface-container-low"
-                          />
-                        ) : (
-                          <span
-                            aria-hidden="true"
-                            className={`w-9 h-[27px] rounded flex items-center justify-center text-[0.625rem] font-bold shrink-0 mt-0.5 select-none ${getProductMonogramTone(prod.category || prod.name)}`}
-                          >
-                            {getProductMonogram(prod.name)}
-                          </span>
-                        )}
-                        <div className="flex flex-col gap-1 text-left min-w-0 flex-1">
-                          <span className="font-semibold text-xs xl:text-sm text-on-surface line-clamp-2 break-words" title={prod.name}>{prod.name}</span>
+                      <div className="flex flex-col gap-1 text-left max-w-[13.5rem] xl:max-w-[16rem]">
+                        <span className="font-semibold text-xs xl:text-sm text-on-surface line-clamp-2 break-words" title={prod.name}>{prod.name}</span>
                         {prod.is_consignment && (
                           <span
                             className="text-[0.6875rem] bg-warning-container text-on-warning-container border border-warning/25 px-1.5 py-0.5 rounded w-fit max-w-[13rem] truncate leading-tight font-medium"
@@ -1337,7 +1317,6 @@ export default function ProductManagementTab({
                             </span>
                           );
                         })()}
-                        </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-2 text-xs text-on-surface-variant">
