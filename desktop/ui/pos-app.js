@@ -2542,13 +2542,23 @@
       var res = await invoke('offline_sync_login', { username: username, pin: pin });
       state.authRequired = false;
       el.syncPin.value = '';
-      el.syncStatusMessage.textContent = res.message || 'Login & sinkronisasi katalog berhasil.';
+      el.syncStatusMessage.textContent = '';
       await loadBootstrap((res.scope && res.scope.scope_key) || null);
       await refreshOutboxDialog();
-      showToast('Perangkat berhasil dipasangkan dan katalog disinkronkan.', 'success');
+      showDialogOrToast(
+        el.outboxDialog,
+        el.outboxDialogStatus,
+        res.message || 'Perangkat berhasil dipasangkan dan katalog disinkronkan.',
+        'success'
+      );
     } catch (err) {
-      el.syncStatusMessage.textContent = String(err);
-      showToast('Login sinkronisasi gagal: ' + String(err), 'error');
+      el.syncStatusMessage.textContent = '';
+      showDialogOrToast(
+        el.outboxDialog,
+        el.outboxDialogStatus,
+        'Login sinkronisasi gagal: ' + String(err),
+        'error'
+      );
     } finally {
       state.busySync = false;
       el.btnSyncLogin.disabled = false;
@@ -2565,37 +2575,65 @@
     el.syncStatusMessage.textContent = 'Menyinkronkan antrean & memperbarui katalog...';
     try {
       var report = await invoke('offline_sync_now', { scopeKey: state.scopeKey });
-      el.syncStatusMessage.textContent = (report && report.message) || 'Sinkronisasi selesai.';
+      el.syncStatusMessage.textContent = '';
       if (report && report.status === 'shift_required') {
         if (el.shiftRequiredNotice) el.shiftRequiredNotice.classList.remove('hidden');
-        showToast('Buka shift kasir di Mode Online terlebih dahulu.', 'warning');
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Buka shift kasir di Mode Online terlebih dahulu.',
+          'warning'
+        );
       } else if (report && report.status === 'auth_required') {
         state.authRequired = true;
         state.hasSyncSession = false;
         el.syncLoginForm.classList.remove('hidden');
-        showToast('Silakan login ulang untuk melanjutkan sinkronisasi.', 'warning');
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Silakan login ulang untuk melanjutkan sinkronisasi.',
+          'warning'
+        );
       } else if (report && report.status === 'subscription_expired') {
         var expMsg =
           (report && report.message) ||
           'Masa aktif langganan berakhir. Antrean transaksi tetap aman di perangkat ini — perpanjang langganan untuk melanjutkan sinkronisasi.';
-        el.syncStatusMessage.textContent = expMsg;
-        showToast(expMsg, 'warning');
+        showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, expMsg, 'warning');
       } else if (report && report.status === 'synced') {
         state.authRequired = false;
-        if (report.synced_count > 0) {
-          showToast(report.synced_count + ' transaksi berhasil disinkronkan.', 'success');
-        }
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          report.synced_count > 0
+            ? report.synced_count + ' transaksi berhasil disinkronkan.'
+            : (report && report.message) || 'Sinkronisasi selesai.',
+          'success'
+        );
       } else if (report && report.catalog_incomplete) {
-        showToast(
-          (report.message || 'Katalog offline belum lengkap. Silakan sinkronkan ulang.'),
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          report.message || 'Katalog offline belum lengkap. Silakan sinkronkan ulang.',
           'warning'
         );
       } else if (report && report.synced_count > 0) {
-        showToast(report.synced_count + ' transaksi berhasil disinkronkan.', 'success');
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          report.synced_count + ' transaksi berhasil disinkronkan.',
+          'success'
+        );
+      } else {
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Sinkronisasi selesai.',
+          'info'
+        );
       }
       await loadBootstrap(state.scopeKey);
     } catch (err) {
-      el.syncStatusMessage.textContent = String(err);
+      el.syncStatusMessage.textContent = '';
       showDialogOrToast(
         el.outboxDialog,
         el.outboxDialogStatus,

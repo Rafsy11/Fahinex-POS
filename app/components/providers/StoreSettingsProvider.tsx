@@ -10,6 +10,13 @@ import {
 
 const STORAGE_SYNC_KEY = 'fahinex-store-settings-updated';
 const VISIBILITY_REFRESH_COOLDOWN_MS = 30_000;
+const PUBLIC_STORE_SETTINGS_ROUTES = new Set([
+  '/login',
+  '/forgot-password',
+  '/reset-password',
+  '/terms',
+  '/privacy',
+]);
 
 interface StoreSettingsContextValue {
   settings: StoreSettings;
@@ -52,9 +59,9 @@ export function StoreSettingsProvider({ children }: { children: React.ReactNode 
         return;
       }
 
-      const isPublicLoginRoute = !forceAuthenticated && currentPathname === '/login';
+      const isPublicRoute = !forceAuthenticated && PUBLIC_STORE_SETTINGS_ROUTES.has(currentPathname);
 
-      if (isPublicLoginRoute) {
+      if (isPublicRoute) {
         const pubRes = await fetch('/api/store-settings/public', { cache: 'no-store' });
         if (pubRes.ok) {
           const pubData = (await pubRes.json()) as Partial<StoreSettings>;

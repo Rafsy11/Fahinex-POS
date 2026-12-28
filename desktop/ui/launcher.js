@@ -141,6 +141,9 @@
     if (el.noIpcBanner) {
       el.noIpcBanner.classList.toggle('hidden', !missing);
     }
+    if (el.statusBar) {
+      el.statusBar.classList.toggle('hidden', Boolean(missing));
+    }
     if (!missing) return;
     var controls = document.querySelectorAll('#launcher-form button, #launcher-form input, #launcher-form select, #launcher-form textarea');
     for (var i = 0; i < controls.length; i += 1) {
@@ -895,11 +898,6 @@
 
     var invoke = getInvoke();
     if (!invoke) {
-      setStatus(
-        'Runtime Tauri tidak terdeteksi. Buka aplikasi melalui Fahinex POS Desktop.',
-        'error',
-        'NO IPC'
-      );
       setNoIpcState(true);
       setBusy(true);
       return;
@@ -934,10 +932,16 @@
         if (config.auto_update_enabled !== false && navigator.onLine !== false) {
           void invoke('check_app_update')
             .then(function (upd) {
-              if (upd && upd.available && el.updateStatus) {
+              if (upd && upd.update_available && el.updateStatus) {
                 el.updateStatus.textContent =
-                  'Pembaruan tersedia: v' + (upd.version || 'baru') + '.';
-                if (el.btnInstallUpdate) el.btnInstallUpdate.disabled = false;
+                  upd.message ||
+                  'Pembaruan tersedia: v' + (upd.latest_version || 'baru') + '.';
+                if (el.btnInstallUpdate) {
+                  el.btnInstallUpdate.classList.remove('hidden');
+                  el.btnInstallUpdate.disabled = false;
+                  el.btnInstallUpdate.textContent =
+                    'Pasang v' + (upd.latest_version || 'Baru');
+                }
               }
             })
             .catch(function () {});

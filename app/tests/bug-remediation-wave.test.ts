@@ -139,3 +139,28 @@ test('BUG-21, BUG-32, BUG-33, BUG-34, BUG-43, BUG-45: offline desktop UI/build s
   const kioskRs = readRepoFile('desktop/src-tauri/src/kiosk.rs');
   assert.match(kioskRs, /if \(e\.repeat\) return;/);
 });
+
+test('BUG-QA-01..06: public store-settings routes, launcher updater fields, disabled menu CSS, select labels, and NO IPC dedup', () => {
+  const provider = readRepoFile('app/components/providers/StoreSettingsProvider.tsx');
+  assert.match(provider, /PUBLIC_STORE_SETTINGS_ROUTES/);
+  for (const route of ['/login', '/forgot-password', '/reset-password', '/terms', '/privacy']) {
+    assert.ok(provider.includes(`'${route}'`), `missing public route ${route}`);
+  }
+
+  const launcherJs = readRepoFile('desktop/ui/launcher.js');
+  assert.match(launcherJs, /upd\.update_available/);
+  assert.match(launcherJs, /upd\.latest_version/);
+  assert.match(launcherJs, /el\.btnInstallUpdate\.classList\.remove\('hidden'\)/);
+  assert.match(launcherJs, /el\.statusBar\.classList\.toggle\('hidden', Boolean\(missing\)\)/);
+
+  const posCss = readRepoFile('desktop/ui/pos.css');
+  assert.match(posCss, /\.utility-menu-item:disabled\s*\{[\s\S]*cursor:\s*not-allowed/);
+
+  const indexHtml = readRepoFile('desktop/ui/index.html');
+  assert.match(indexHtml, /id="scale-protocol"[^>]*aria-label="Protokol timbangan"/);
+  assert.match(indexHtml, /id="customer-display-baud-rate"[^>]*aria-label="Baud rate layar pelanggan"/);
+  assert.match(indexHtml, /id="barcode-baud-rate"[^>]*aria-label="Baud rate scanner barcode"/);
+
+  const posApp = readRepoFile('desktop/ui/pos-app.js');
+  assert.match(posApp, /el\.syncStatusMessage\.textContent = '';\s*showDialogOrToast\(/);
+});

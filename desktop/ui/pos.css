@@ -709,6 +709,11 @@ input[type="number"]::-webkit-inner-spin-button {
   background: var(--surface-container-low);
 }
 
+.utility-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .utility-menu-item[aria-checked="true"] {
   background: var(--surface-container-high);
   font-weight: 600;
