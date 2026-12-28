@@ -1,7 +1,8 @@
-export type ManageableStaffRole = 'owner' | 'cashier' | 'warehouse';
+export type ManageableStaffRole = 'owner' | 'admin' | 'cashier' | 'warehouse';
 
 export const MANAGEABLE_STAFF_ROLES: readonly ManageableStaffRole[] = [
   'owner',
+  'admin',
   'cashier',
   'warehouse',
 ] as const;
@@ -46,17 +47,20 @@ const MAX_PIN_LENGTH = 64;
  * Returns the minimum password/PIN length required for a staff role.
  *
  * @param role - Target staff role.
- * @returns Minimum length (`8` for owner, `6` for cashier/warehouse).
+ * @returns Minimum length (`8` for owner/admin, `6` for cashier/warehouse).
  * @example
  * getMinPasswordLengthForRole('owner'); // 8
+ * getMinPasswordLengthForRole('admin'); // 8
  */
 export function getMinPasswordLengthForRole(role: ManageableStaffRole): number {
-  return role === 'owner' ? MIN_OWNER_PASSWORD_LENGTH : MIN_EMPLOYEE_PIN_LENGTH;
+  return role === 'owner' || role === 'admin'
+    ? MIN_OWNER_PASSWORD_LENGTH
+    : MIN_EMPLOYEE_PIN_LENGTH;
 }
 
 /**
  * Validates a staff login username (letters, digits, dot, underscore, dash).
- * Employee accounts (`cashier`/`warehouse`) and new staff accounts must include both a letter and a digit.
+ * All newly created staff accounts must include both a letter and a digit.
  *
  * @param username - Normalized lowercase username candidate.
  * @param role - Target role (defaults to `'cashier'`).
@@ -71,7 +75,7 @@ export function validateStaffUsername(username: string, role: ManageableStaffRol
   if (!USERNAME_ALPHANUM_REGEX.test(username)) {
     return role === 'owner'
       ? 'Username pemilik baru wajib mengandung kombinasi minimal 1 huruf dan 1 angka (contoh: owner01).'
-      : 'Username pegawai wajib mengandung huruf dan angka (contoh: kasir01 atau gudang1).';
+      : 'Username pegawai wajib mengandung huruf dan angka (contoh: admin01, kasir01, atau gudang1).';
   }
   return null;
 }
@@ -89,9 +93,13 @@ export function validateStaffUsername(username: string, role: ManageableStaffRol
 export function validateStaffPassword(pin: string, role: ManageableStaffRole): string | null {
   const minLen = getMinPasswordLengthForRole(role);
   if (pin.length < minLen || pin.length > MAX_PIN_LENGTH) {
-    return role === 'owner'
-      ? `Password Pemilik minimal ${minLen} karakter (kombinasi huruf dan angka).`
-      : `Password / PIN pegawai minimal ${minLen} karakter (kombinasi huruf dan angka).`;
+    if (role === 'owner') {
+      return `Password Pemilik minimal ${minLen} karakter (kombinasi huruf dan angka).`;
+    }
+    if (role === 'admin') {
+      return `Password Admin Toko minimal ${minLen} karakter (kombinasi huruf dan angka).`;
+    }
+    return `Password / PIN pegawai minimal ${minLen} karakter (kombinasi huruf dan angka).`;
   }
   if (!PASSWORD_ALPHANUM_REGEX.test(pin)) {
     return 'Password / PIN wajib mengandung kombinasi minimal 1 huruf dan 1 angka.';
@@ -151,7 +159,7 @@ export function validateStaffCreateInput(raw: unknown): {
     return { valid: false, error: 'Nama lengkap minimal 2 karakter.' };
   }
   if (!role) {
-    return { valid: false, error: 'Role harus owner, cashier, atau warehouse.' };
+    return { valid: false, error: 'Role harus owner, admin, cashier, atau warehouse.' };
   }
   const usernameError = validateStaffUsername(username, role);
   if (usernameError) {
@@ -170,7 +178,7 @@ export function validateStaffCreateInput(raw: unknown): {
     }
     outletId = parsedOutlet.value;
     if (role !== 'owner' && outletId === null) {
-      return { valid: false, error: 'Kasir dan Staf Gudang wajib ditempatkan pada cabang tertentu.' };
+      return { valid: false, error: 'Admin Toko, Kasir, dan Staf Gudang wajib ditempatkan pada cabang tertentu.' };
     }
   }
 
@@ -215,7 +223,7 @@ export function validateStaffUpdateInput(raw: unknown): {
 
   if ('role' in input) {
     if (!isManageableRole(input.role)) {
-      return { valid: false, error: 'Role harus owner, cashier, atau warehouse.' };
+      return { valid: false, error: 'Role harus owner, admin, cashier, atau warehouse.' };
     }
     patch.role = input.role;
   }

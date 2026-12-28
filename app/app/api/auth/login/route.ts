@@ -174,6 +174,8 @@ export async function POST(req: Request) {
         const defaultRole =
           user.role === 'owner'
             ? 'owner'
+            : user.role === 'admin'
+            ? 'admin'
             : user.role === 'warehouse'
             ? 'warehouse'
             : 'cashier';
@@ -281,8 +283,8 @@ export async function POST(req: Request) {
       sessionDurationSec
     );
 
-    // Single Active Session policy for employee accounts (`cashier` & `warehouse`)
-    if (effectiveRole === 'cashier' || effectiveRole === 'warehouse') {
+    // Single Active Session policy for employee accounts (`admin`, `cashier`, & `warehouse`)
+    if (effectiveRole === 'admin' || effectiveRole === 'cashier' || effectiveRole === 'warehouse') {
       const revokedRes = await pool.query(
         'DELETE FROM core.sessions WHERE user_id = $1 AND expires_at > now() RETURNING token_hash',
         [user.id]

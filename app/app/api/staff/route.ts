@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
 
   if (role !== 'owner' && !requestedOutletId) {
     return NextResponse.json(
-      { error: 'Kasir dan Staf Gudang wajib ditempatkan pada cabang tertentu.' },
+      { error: 'Admin Toko, Kasir, dan Staf Gudang wajib ditempatkan pada cabang tertentu.' },
       { status: 400 }
     );
   }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 
@@ -9,7 +9,7 @@ import { apiError } from '@/lib/api/response';
  * strictly scoped to the active tenant/outlet via FORCE RLS.
  */
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
  * Marks all informational unread notifications as read.
  */
 export async function POST(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

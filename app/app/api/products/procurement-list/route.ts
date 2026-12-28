@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

@@ -23,6 +23,7 @@ import { useDeviceEnvironment } from '@/hooks/useDeviceEnvironment';
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock';
 import type { CartItem } from '@/types/pos';
 import { type PosMode, isAgentModeRequested, sanitizePosMode } from '@/lib/pos/mode';
+import { isManagementRole, isOwnerRole } from '@/lib/roles';
 import {
   addScannedProductToCart,
   computeEffectiveStock,
@@ -514,8 +515,8 @@ export default function PosDashboard() {
           setCheckingSession(false);
         }
 
-        // Check if catalog has at least 1 product for Day-1 onboarding
-        if (data.role === 'owner') {
+        // Check if catalog has at least 1 product for Day-1 onboarding / admin workspace
+        if (isManagementRole(data.role)) {
           fetch('/api/products?limit=1')
             .then(res => (res.ok ? res.json() : null))
             .then(pData => {
@@ -652,9 +653,9 @@ export default function PosDashboard() {
     setShowExpiryModal(true);
   }, [userId, tenantId, outletId, checkingSession, activeSession, pendingQrisSale, quickAddBarcode, expiringItems.length]);
 
-  // Proactive daily low-stock modal (Owner only here; Warehouse handles its own view) — never stacks/chains behind ExpiryAlertModal on the same load
+  // Proactive daily low-stock modal (Owner & Admin Toko; Warehouse handles its own view) — never stacks/chains behind ExpiryAlertModal on the same load
   useDeferredEffect(() => {
-    if (!userId || userRole !== 'owner' || checkingSession || !activeSession) return;
+    if (!userId || !isManagementRole(userRole) || checkingSession || !activeSession) return;
     if (showExpiryModal || pendingQrisSale || quickAddBarcode) return;
     const scopeKey = `${tenantId}:${outletId}`;
     if (expiryPromptedScopeRef.current === scopeKey) return;
@@ -873,7 +874,7 @@ export default function PosDashboard() {
   // ── Mode switch ──────────────────────────────────────────────────────────────
   const handleF1 = useCallback(() => { handleModeChange('warung'); }, [handleModeChange]);
   const handleF2 = useCallback(() => {
-    if (userRole === 'owner') {
+    if (isManagementRole(userRole)) {
       handleModeChange('admin');
     } else if (mode === 'warung') {
       const discountInput = document.getElementById('input-discount') as HTMLInputElement | null;
@@ -1786,7 +1787,7 @@ export default function PosDashboard() {
       });
     },
     onAltC:   () => setIsCalculatorOpen(prev => !prev),
-    onF6:     () => { if (userRole === 'owner') setIsAiOpen(prev => !prev); },
+    onF6:     () => { if (isOwnerRole(userRole)) setIsAiOpen(prev => !prev); },
     onF7:     handleF7,
     onF8:     () => setIsShortcutsOpen(prev => !prev),
     onF9:     () => window.dispatchEvent(new CustomEvent('hotkey-focus-payment')),
@@ -1852,7 +1853,7 @@ export default function PosDashboard() {
     >
       {/* Warning Alert Banner & Onboarding */}
       <div className="flex-1 flex flex-col gap-3 overflow-hidden h-full">
-        {userRole === 'owner' && mode === 'warung' && (
+        {isOwnerRole(userRole) && mode === 'warung' && (
           <OnboardingChecklist
             settings={storeSettings}
             hasProducts={hasCatalogProducts}
@@ -2103,7 +2104,7 @@ export default function PosDashboard() {
             onBulkRemove={handleBulkRemove}
             onChangeQty={handleChangeQty}
             onAddManualItem={handleAddManualItem}
-            onOpenCatalog={userRole === 'owner' ? () => {
+            onOpenCatalog={isManagementRole(userRole) ? () => {
               setAdminInitialTab('products');
               handleModeChange('admin');
             } : undefined}
@@ -2184,6 +2185,7 @@ export default function PosDashboard() {
           onToast={showToast}
           scannedBarcode={scannedBarcode}
           initialTab={adminInitialTab}
+          userRole={userRole}
           tenantId={tenantId}
           outletId={outletId}
           onSwitchOutlet={id => void handleSwitchOutlet(id)}
@@ -2248,7 +2250,7 @@ export default function PosDashboard() {
 
       {/* Session Opening Modal — strictly scoped to Kasir mode (never blocks Admin data viewing or Warehouse) */}
       {mode === 'warung' &&
-        (userRole === 'owner' || userRole === 'cashier') &&
+        (isManagementRole(userRole) || userRole === 'cashier') &&
         !checkingSession &&
         !activeSession && (
         <CashSessionModal
@@ -2260,7 +2262,7 @@ export default function PosDashboard() {
           }}
           onLogout={handleLogoutFromSessionModal}
           onSwitchToAdmin={
-            userRole === 'owner'
+            isManagementRole(userRole)
               ? () => handleModeChange('admin')
               : undefined
           }
@@ -2318,7 +2320,7 @@ export default function PosDashboard() {
       <ExpiryAlertModal
         open={showExpiryModal && expiringItems.length > 0}
         items={expiringItems}
-        isOwner={userRole === 'owner'}
+        isOwner={isManagementRole(userRole)}
         onClose={() => setShowExpiryModal(false)}
         onDismissForToday={() => {
           try {
@@ -2330,7 +2332,7 @@ export default function PosDashboard() {
           showToast('Pengingat kedaluwarsa disembunyikan sampai besok.', 'info');
         }}
         onManageProducts={
-          userRole === 'owner'
+          isManagementRole(userRole)
             ? () => {
                 setAdminInitialTab('products');
                 handleModeChange('admin');
@@ -2339,11 +2341,11 @@ export default function PosDashboard() {
         }
       />
 
-      {/* Proactive Low-Stock Alert Popup (Owner only; Warehouse manages inside WarehouseStockView) */}
+      {/* Proactive Low-Stock Alert Popup (Owner & Admin Toko; Warehouse manages inside WarehouseStockView) */}
       <LowStockAlertModal
         open={showLowStockModal && !showExpiryModal && lowStockAlertItems.length > 0}
         items={lowStockAlertItems}
-        isOwner={userRole === 'owner'}
+        isOwner={isManagementRole(userRole)}
         onClose={() => setShowLowStockModal(false)}
         onDismissForToday={() => {
           try {
@@ -2355,7 +2357,7 @@ export default function PosDashboard() {
           showToast('Pengingat stok menipis disembunyikan sampai besok.', 'info');
         }}
         onManageProcurement={
-          userRole === 'owner'
+          isManagementRole(userRole)
             ? () => {
                 setAdminInitialTab('procurement');
                 handleModeChange('admin');

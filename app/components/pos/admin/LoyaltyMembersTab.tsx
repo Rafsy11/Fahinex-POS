@@ -41,6 +41,7 @@ interface StampLedgerRow {
 
 interface LoyaltyMembersTabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  canEditProgram?: boolean;
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -68,7 +69,10 @@ function formatLedgerType(type: StampLedgerRow['entry_type']): string {
  * @example
  * <LoyaltyMembersTab onToast={showToast} />
  */
-export default function LoyaltyMembersTab({ onToast }: LoyaltyMembersTabProps) {
+export default function LoyaltyMembersTab({
+  onToast,
+  canEditProgram = true,
+}: LoyaltyMembersTabProps) {
   const [program, setProgram] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [programDraft, setProgramDraft] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [programError, setProgramError] = useState('');
@@ -306,17 +310,19 @@ export default function LoyaltyMembersTab({ onToast }: LoyaltyMembersTabProps) {
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setProgramDraft(program);
-              setShowProgramModal(true);
-            }}
-            className="px-3 py-2 rounded-lg bg-surface-container-low hover:bg-surface-container-high border border-outline-variant text-xs font-semibold text-on-surface inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-          >
-            <Settings2 size={14} aria-hidden="true" />
-            <span>Aturan Stempel</span>
-          </button>
+          {canEditProgram && (
+            <button
+              type="button"
+              onClick={() => {
+                setProgramDraft(program);
+                setShowProgramModal(true);
+              }}
+              className="px-3 py-2 rounded-lg bg-surface-container-low hover:bg-surface-container-high border border-outline-variant text-xs font-semibold text-on-surface inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              <Settings2 size={14} aria-hidden="true" />
+              <span>Aturan Stempel</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -592,10 +598,11 @@ export default function LoyaltyMembersTab({ onToast }: LoyaltyMembersTabProps) {
         </form>
       </ModalDialog>
 
-      {/* Modal: Aturan Program Stempel */}
-      <ModalDialog
-        id="loyalty-program-settings-dialog"
-        open={showProgramModal}
+      {/* Modal: Aturan Program Stempel (Owner-only) */}
+      {canEditProgram && (
+        <ModalDialog
+          id="loyalty-program-settings-dialog"
+          open={showProgramModal}
         onClose={() => setShowProgramModal(false)}
         title="Aturan Program Stempel"
         subtitle="Berlaku untuk seluruh cabang dalam tenant ini."
@@ -746,6 +753,7 @@ export default function LoyaltyMembersTab({ onToast }: LoyaltyMembersTabProps) {
           </div>
         </form>
       </ModalDialog>
+      )}
 
       {/* Modal: Detail & Riwayat Stempel Member */}
       <ModalDialog

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 import { DEFAULT_LOYALTY_PROGRAM } from '@/lib/loyalty/whatsapp-receipt';
@@ -12,7 +12,7 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -29,8 +29,9 @@ export async function GET(
   const userId = req.headers.get('x-user-id');
 
   try {
-    const scopeClause = userRole === 'owner' ? '' : ' AND s.cashier_id = $2';
-    const saleParams = userRole === 'owner' ? [id] : [id, userId];
+    const isManager = isManagementRole(userRole);
+    const scopeClause = isManager ? '' : ' AND s.cashier_id = $2';
+    const saleParams = isManager ? [id] : [id, userId];
 
     const result = await withTenantRead(tenantCtx, async client => {
       const saleRes = await client.query(

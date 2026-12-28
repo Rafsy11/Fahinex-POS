@@ -1,7 +1,7 @@
 import { beginTransaction } from '@/lib/transaction';
 import { NextResponse } from 'next/server';
 import { db as pool } from '@/lib/db';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { requireRole, resolveTenantContext, STOCK_OPERATOR_ROLES } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
@@ -11,7 +11,7 @@ const ALLOWED_MOVEMENT_TYPES = new Set(['restock', 'adjustment', 'damaged', 'exp
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function POST(req: Request) {
-  const forbidden = requireRole(req, ['owner', 'warehouse']);
+  const forbidden = requireRole(req, STOCK_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

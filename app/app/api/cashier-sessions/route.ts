@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -15,8 +15,9 @@ export async function GET(req: NextRequest) {
   const userId = req.headers.get('x-user-id');
 
   try {
+    const isManager = isManagementRole(userRole);
     const query =
-      userRole === 'owner'
+      isManager
         ? `SELECT s.id, s.opened_at, s.closed_at, s.starting_cash, s.expected_cash, s.actual_cash, s.cash_difference,
                   s.total_cash_sales, s.total_qris_sales, s.total_transfer_sales,
                   s.total_cash_in, s.total_cash_out, s.total_cash_opex, s.total_voided_sales,
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
            ORDER BY s.opened_at DESC
            LIMIT 100`;
 
-    const params = userRole === 'owner' ? [] : [userId];
+    const params = isManager ? [] : [userId];
     const { rows } = await tenantQuery(tenantCtx, query, params, { readOnly: true });
 
     return NextResponse.json({ items: rows });

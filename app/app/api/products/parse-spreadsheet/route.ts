@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { apiError } from '@/lib/api/response';
 import { parseProductsXlsxBuffer } from '@/lib/exports/products-workbook';
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   const { errorResponse } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/products/parse-spreadsheet');

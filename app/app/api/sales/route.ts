@@ -4,7 +4,13 @@ import { generateTransactionCode } from '@/lib/pos/transaction-code';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { z } from 'zod';
-import { requireRole, requireAuth, resolveTenantContext } from '@/lib/rbac';
+import {
+  isManagementRole,
+  POS_OPERATOR_ROLES,
+  requireRole,
+  requireAuth,
+  resolveTenantContext,
+} from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { getStoreSettings } from '@/lib/store-settings';
@@ -125,7 +131,7 @@ function getMaxCashierDiscountPct(): number {
 
 /** GET /api/sales?date=YYYY-MM-DD&limit=50 */
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -149,11 +155,11 @@ export async function GET(req: NextRequest) {
   const [startIso, endIso] = wibDateRangeBounds(date);
 
   try {
-    const isOwner = userRole === 'owner';
+    const isManager = isManagementRole(userRole);
     const includeVoided = searchParams.get('includeVoided') === 'true';
     const statusFilter = includeVoided ? "status IN ('completed', 'voided')" : "status = 'completed'";
     const extraCols = includeVoided ? ', session_id, voided_at, void_reason' : '';
-    const query = isOwner
+    const query = isManager
       ? `SELECT id, transaction_code, total_amount, payment_method, status, created_at${extraCols}
          FROM warung.sales
          WHERE created_at >= $1::timestamptz AND created_at < $2::timestamptz
@@ -168,7 +174,7 @@ export async function GET(req: NextRequest) {
          ORDER BY created_at DESC
          LIMIT $3`;
 
-    const params = isOwner ? [startIso, endIso, limitParsed.value] : [startIso, endIso, limitParsed.value, userId];
+    const params = isManager ? [startIso, endIso, limitParsed.value] : [startIso, endIso, limitParsed.value, userId];
     const { rows } = await tenantQuery(tenantCtx, query, params, { readOnly: true });
     return NextResponse.json({ items: rows, total: rows.length });
   } catch (err) {
@@ -181,7 +187,7 @@ export async function POST(request: NextRequest) {
   const { errorResponse, userId: cashier_id, userRole, tenantContext } = requireAuth(request);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(request, ['owner', 'cashier']);
+  const forbidden = requireRole(request, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(request, 'API_WRITE', '/api/sales');
@@ -478,8 +484,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Enforce cashier manual discount policy (default max 25% unless covered by active global promo or owner role)
-      if (discount > 0 && userRole !== 'owner') {
+      // Enforce cashier manual discount policy (default max 25% unless covered by active global promo or owner/admin role)
+      if (discount > 0 && !isManagementRole(userRole)) {
         const maxPct = getMaxCashierDiscountPct();
         const pctCapAmount = Math.round(((total_amount * maxPct) / 100) * 100) / 100;
         let maxAllowedDiscount = pctCapAmount;

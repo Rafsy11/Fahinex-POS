@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
 import { apiError } from '@/lib/api/response';
@@ -16,7 +16,7 @@ const MIN_CASH_CRITICAL_IDR = 100_000;
  * @example GET /api/cashier-sessions/cash-status
  */
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

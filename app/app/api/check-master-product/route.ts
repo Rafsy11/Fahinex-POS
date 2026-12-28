@@ -5,7 +5,13 @@ import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
 import { NextResponse } from 'next/server';
 import { db as pool } from '@/lib/db';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import {
+  isManagementRole,
+  MANAGEMENT_ROLES,
+  POS_OPERATOR_ROLES,
+  requireRole,
+  resolveTenantContext,
+} from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 
 const masterProductSchema = z.object({
@@ -27,7 +33,7 @@ const masterProductSchema = z.object({
  * POST /api/check-master-product (Owner-only Save & Learn)
  */
 export async function GET(req: Request) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -39,7 +45,7 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const barcode = searchParams.get('barcode')?.trim();
-  const isOwner = req.headers.get('x-user-role') === 'owner';
+  const isOwner = isManagementRole(req.headers.get('x-user-role'));
 
   if (!barcode || barcode.length > 64) {
     return apiError('bad_request', 'Parameter barcode wajib diisi (maks. 64 karakter).', 400);
@@ -110,7 +116,7 @@ export async function GET(req: Request) {
  * Owner-only simultaneous save to active store inventory and local master dictionary.
  */
 export async function POST(req: Request) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

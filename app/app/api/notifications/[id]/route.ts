@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { withTenantTransaction } from '@/lib/transaction';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
@@ -33,7 +33,7 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

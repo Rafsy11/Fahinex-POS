@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { apiError, escapeLikePattern, parseIntQueryParam } from '@/lib/api/response';
 
@@ -23,7 +23,7 @@ const VALID_MOVEMENT_TYPES = new Set([
  * type (sale|restock|adjustment|void_return|damaged|expired|stolen), and search.
  */
 export async function GET(req: Request) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

@@ -42,6 +42,7 @@ import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { useDeviceEnvironment } from '@/hooks/useDeviceEnvironment';
 import { resolveThemePreference, type ThemePreference } from '@/lib/device/environment';
 import { clearProductCache } from '@/lib/cache/product-cache';
+import { getRoleInitials, getRoleLabel, isManagementRole, isOwnerRole } from '@/lib/roles';
 import { isTauriDesktop, offlineGetBootstrap, offlineSyncLogout } from '@/lib/desktop/tauri-bridge';
 
 type AppShellProps = {
@@ -179,6 +180,8 @@ export default function AppShell({
   const { showToast } = useToast();
   const { settings: storeSettings } = useStoreSettings();
   const { environment, isPageVisible } = useDeviceEnvironment();
+  const isOwner = isOwnerRole(userRole);
+  const isManager = isManagementRole(userRole);
 
   const wasOnlineRef = useRef<boolean | null>(null);
   const warnedBatteryRef = useRef(false);
@@ -217,7 +220,7 @@ export default function AppShell({
   }, [showToast]);
 
   const fetchOwnerNotifications = useCallback(async () => {
-    if (userRole !== 'owner') return;
+    if (!isManager) return;
     setLoadingNotifications(true);
     try {
       const res = await fetch('/api/notifications', { cache: 'no-store' });
@@ -231,15 +234,15 @@ export default function AppShell({
     } finally {
       setLoadingNotifications(false);
     }
-  }, [userRole]);
+  }, [isManager]);
 
   useEffect(() => {
-    if (userRole !== 'owner') return;
+    if (!isManager) return;
     const kick = setTimeout(() => {
       void fetchOwnerNotifications();
     }, 0);
     return () => clearTimeout(kick);
-  }, [userRole, fetchOwnerNotifications]);
+  }, [isManager, fetchOwnerNotifications]);
 
   const handleNotificationAction = useCallback(
     async (id: string, action: 'mark_read' | 'approve' | 'reject') => {
@@ -705,14 +708,14 @@ export default function AppShell({
                     : 'text-on-surface-variant hover:text-on-surface'
                 }`}
               >
-                {userRole === 'owner' && (
+                {isManager && (
                   <kbd className="px-1.5 py-0.5 text-[0.6875rem] font-mono rounded bg-surface-dim text-on-surface-variant border border-outline-variant/60">
                     F1
                   </kbd>
                 )}
                 Kasir
               </button>
-              {userRole === 'owner' && (
+              {isManager && (
                 <button
                   id="btn-mode-admin"
                   type="button"
@@ -745,8 +748,8 @@ export default function AppShell({
             {time}
           </time>
 
-          {/* Direct Control: Owner Notification Bell (Warehouse restocks, new unpriced SKUs, discount proposals) */}
-          {userRole === 'owner' && (
+          {/* Direct Control: Management Notification Bell (Warehouse restocks, new unpriced SKUs, discount proposals) */}
+          {isManager && (
             <button
               id="btn-owner-notifications"
               type="button"
@@ -756,7 +759,7 @@ export default function AppShell({
                 setShowNotifications(true);
                 void fetchOwnerNotifications();
               }}
-              aria-label={`Notifikasi pemilik (${unreadCount} belum dibaca)`}
+              aria-label={`Notifikasi (${unreadCount} belum dibaca)`}
               title="Notifikasi & persetujuan perubahan gudang"
               className="relative flex items-center justify-center p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors cursor-pointer"
             >
@@ -774,7 +777,7 @@ export default function AppShell({
           )}
 
           {/* Direct Control 1: Velo Assistant (Owner-only) */}
-          {userRole === 'owner' && onToggleAi && (
+          {isOwner && onToggleAi && (
             <button
               id="btn-toggle-ai"
               type="button"
@@ -941,7 +944,7 @@ export default function AppShell({
                   </button>
                 )}
 
-                {userRole === 'owner' && (
+                {isOwner && (
                   <Link
                     id="btn-daily-reports"
                     href="/pos/reports"
@@ -1047,10 +1050,10 @@ export default function AppShell({
               aria-controls="user-dropdown-menu"
             >
               <div className="w-6 h-6 rounded-full bg-surface-container-highest text-on-surface flex items-center justify-center font-semibold text-[0.6875rem]">
-                {userRole === 'owner' ? 'OW' : userRole === 'warehouse' ? 'GD' : 'CA'}
+                {getRoleInitials(userRole)}
               </div>
               <span className="font-medium text-xs text-on-surface">
-                {userRole === 'owner' ? 'Pemilik' : userRole === 'warehouse' ? 'Gudang' : 'Kasir'}
+                {getRoleLabel(userRole, true)}
               </span>
             </button>
 
@@ -1067,9 +1070,9 @@ export default function AppShell({
                 <div className="px-3.5 py-2.5 border-b border-outline-variant min-w-0">
                   <div
                     className="text-xs font-semibold text-on-surface truncate"
-                    title={userProfile?.full_name || (userRole === 'owner' ? 'Pemilik' : userRole === 'warehouse' ? 'Gudang' : 'Kasir')}
+                    title={userProfile?.full_name || getRoleLabel(userRole)}
                   >
-                    {userProfile?.full_name || (userRole === 'owner' ? 'Pemilik' : userRole === 'warehouse' ? 'Gudang' : 'Kasir')}
+                    {userProfile?.full_name || getRoleLabel(userRole)}
                   </div>
                   {userProfile?.username && (
                     <div
@@ -1096,7 +1099,7 @@ export default function AppShell({
                     </div>
                   )}
                 </div>
-                {outlets.length > 1 && onSwitchOutlet && (
+                {isOwner && outlets.length > 1 && onSwitchOutlet && (
                   <>
                     <div className="px-3.5 pt-2 pb-1 text-[0.6875rem] font-semibold text-on-surface-variant flex items-center gap-1.5">
                       <Building2 size={12} aria-hidden="true" />
@@ -1358,8 +1361,8 @@ export default function AppShell({
         </p>
       </ModalDialog>
 
-      {/* Optimasi #5: Owner Notification & Approval Center */}
-      {userRole === 'owner' && (
+      {/* Optimasi #5: Management Notification & Approval Center */}
+      {isManager && (
         <ModalDialog
           id="owner-notifications-dialog"
           open={showNotifications}

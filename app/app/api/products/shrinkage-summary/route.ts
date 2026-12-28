@@ -1,15 +1,10 @@
 import { NextResponse } from 'next/server';
-import { resolveTenantContext } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 
 export async function GET(req: Request) {
-  const userRole = req.headers.get('x-user-role');
-  if (userRole !== 'owner') {
-    return NextResponse.json(
-      { error: { code: 'forbidden', message: 'Akses ditolak. Hanya owner yang diizinkan.' } },
-      { status: 403 }
-    );
-  }
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
+  if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
   if (!tenantRes.ok) return tenantRes.errorResponse;

@@ -1,7 +1,19 @@
 import { NextResponse } from 'next/server';
 import { resolveTenantContext, type TenantContext } from '@/lib/tenant';
+import { type UserRole } from '@/lib/roles';
 
-export type UserRole = 'owner' | 'cashier' | 'warehouse';
+export {
+  OWNER_ONLY_ROLES,
+  MANAGEMENT_ROLES,
+  POS_OPERATOR_ROLES,
+  CATALOG_READ_ROLES,
+  STOCK_OPERATOR_ROLES,
+  isOwnerRole,
+  isManagementRole,
+  getRoleLabel,
+  getRoleInitials,
+  type UserRole,
+} from '@/lib/roles';
 
 export function requireRole(req: Request, allowedRoles: readonly UserRole[]) {
   const userRole = req.headers.get('x-user-role');

@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { beginTransaction } from '@/lib/transaction';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import {
+  isManagementRole,
+  requireRole,
+  resolveTenantContext,
+  STOCK_OPERATOR_ROLES,
+} from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
@@ -57,7 +62,7 @@ const warehouseReceiveSchema = z.object({
  * completion via `warung.owner_notifications` and cannot be sold at Rp 0 in POS checkout.
  */
 export async function POST(request: NextRequest) {
-  const forbidden = requireRole(request, ['owner', 'warehouse']);
+  const forbidden = requireRole(request, STOCK_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(request);
@@ -69,7 +74,7 @@ export async function POST(request: NextRequest) {
 
   const userId = request.headers.get('x-user-id') ?? undefined;
   const userRole = request.headers.get('x-user-role') ?? '';
-  const isOwner = userRole === 'owner';
+  const isOwner = isManagementRole(userRole);
 
   try {
     const body = await request.json();
@@ -181,7 +186,8 @@ export async function POST(request: NextRequest) {
       );
       const stockMovementId = movRes.rows[0]?.id ?? null;
 
-      let actorName = isOwner ? 'Pemilik' : 'Staf Gudang';
+      let actorName =
+        userRole === 'owner' ? 'Pemilik' : userRole === 'admin' ? 'Admin Toko' : 'Staf Gudang';
       if (userId) {
         const actorRes = await client.query<{ full_name: string }>(
           'SELECT full_name FROM core.users WHERE id = $1 LIMIT 1',

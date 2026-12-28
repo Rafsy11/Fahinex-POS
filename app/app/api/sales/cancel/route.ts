@@ -1,13 +1,13 @@
 import { beginTransaction } from '@/lib/transaction';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 
 export async function POST(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
 
       const sale = saleRes.rows[0];
 
-      if (req.headers.get('x-user-role') !== 'owner' && sale.cashier_id !== userId) {
+      if (!isManagementRole(req.headers.get('x-user-role')) && sale.cashier_id !== userId) {
         throw new Error('Transaksi bukan milik kasir ini.');
       }
       if (sale.status === 'voided') {

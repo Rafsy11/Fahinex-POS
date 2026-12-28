@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { CATALOG_READ_ROLES, MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery, withTenantTransaction } from '@/lib/transaction';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { apiError } from '@/lib/api/response';
@@ -75,7 +75,7 @@ const discountSchema = z
   });
 
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier', 'warehouse']);
+  const forbidden = requireRole(req, CATALOG_READ_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

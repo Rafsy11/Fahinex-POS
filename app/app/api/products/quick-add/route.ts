@@ -3,7 +3,7 @@ import { logStockChange } from '@/lib/product-write';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { z } from 'zod';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
@@ -23,7 +23,7 @@ const quickAddSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const forbidden = requireRole(request, ['owner', 'cashier']);
+  const forbidden = requireRole(request, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(request);

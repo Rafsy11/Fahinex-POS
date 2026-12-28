@@ -1,7 +1,9 @@
+import { isManagementRole } from '@/lib/roles';
+
 /**
  * Canonical workspace modes exposed in the simplified POS UI.
  * Legacy `'agent'` mode is intentionally excluded and coerced safely.
- * `'warehouse'` is a strictly read-only stock monitoring workspace.
+ * `'warehouse'` is a strictly read-only stock monitoring & receiving workspace.
  */
 export type PosMode = 'warung' | 'admin' | 'warehouse';
 
@@ -20,15 +22,16 @@ export function isAgentModeRequested(raw: string | null | undefined): boolean {
 /**
  * Sanitizes a raw POS mode value against allowed modes and the user's role.
  * Coerces `'agent'` and any unrecognized values safely to `'warung'`,
- * locks `'warehouse'` users strictly to `'warehouse'`, and grants `'admin'` only when `userRole === 'owner'`.
+ * locks `'warehouse'` users strictly to `'warehouse'`, and grants `'admin'` to `'owner'` or `'admin'`.
  *
  * @param raw - Raw mode string from query parameter or `localStorage`.
- * @param userRole - Authenticated user role (e.g. `'owner'`, `'cashier'`, `'warehouse'`).
- * @param defaultOwnerAdmin - Whether an unset mode defaults to `'admin'` for `'owner'` accounts.
+ * @param userRole - Authenticated user role (`'owner'`, `'admin'`, `'cashier'`, `'warehouse'`).
+ * @param defaultOwnerAdmin - Whether an unset mode defaults to `'admin'` for management accounts.
  * @returns A valid `PosMode` (`'warung'`, `'admin'`, or `'warehouse'`).
  * @example
  * sanitizePosMode('agent', 'cashier'); // 'warung'
  * sanitizePosMode(null, 'owner', true); // 'admin'
+ * sanitizePosMode(null, 'admin', true); // 'admin'
  * sanitizePosMode('admin', 'warehouse'); // 'warehouse'
  */
 export function sanitizePosMode(
@@ -41,14 +44,14 @@ export function sanitizePosMode(
   }
 
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  const isOwner = userRole === 'owner';
+  const isManager = isManagementRole(userRole);
 
   if (!normalized) {
-    return isOwner && defaultOwnerAdmin ? 'admin' : 'warung';
+    return isManager && defaultOwnerAdmin ? 'admin' : 'warung';
   }
 
   if (normalized === 'admin') {
-    return isOwner ? 'admin' : 'warung';
+    return isManager ? 'admin' : 'warung';
   }
 
   return 'warung';

@@ -9,6 +9,7 @@ import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { extractApiError } from '@/lib/api/client';
 import { printReceipt, type WarungReceiptData } from '@/lib/print/receipt';
 import { readDevicePreferences, resolveEffectivePrintSettings } from '@/lib/device/device-preferences';
+import { isManagementRole } from '@/lib/roles';
 
 interface ShiftSaleRow {
   id: string;
@@ -61,6 +62,7 @@ export default function ShiftSalesModal({
   onSaleVoided,
 }: ShiftSalesModalProps) {
   const { settings: storeSettings } = useStoreSettings();
+  const canDirectVoid = isManagementRole(userRole);
   const [sales, setSales] = useState<ShiftSaleRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [printingId, setPrintingId] = useState<string | null>(null);
@@ -116,8 +118,8 @@ export default function ShiftSalesModal({
       setVoidError('Alasan pembatalan/retur minimal 5 karakter.');
       return;
     }
-    if (userRole !== 'owner' && (!ownerUsername.trim() || !ownerPin)) {
-      setVoidError('Username dan PIN Owner wajib diisi untuk otorisasi void.');
+    if (!canDirectVoid && (!ownerUsername.trim() || !ownerPin)) {
+      setVoidError('Username dan PIN Owner / Admin Cabang wajib diisi untuk otorisasi void.');
       return;
     }
 
@@ -129,7 +131,7 @@ export default function ShiftSalesModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           reason: voidReason.trim(),
-          ...(userRole !== 'owner'
+          ...(!canDirectVoid
             ? { owner_username: ownerUsername.trim(), owner_pin: ownerPin }
             : {}),
         }),
@@ -277,7 +279,7 @@ export default function ShiftSalesModal({
               disabled={voiding}
             />
 
-            {userRole !== 'owner' && (
+            {!canDirectVoid && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   id="void-owner-username"
@@ -285,7 +287,7 @@ export default function ShiftSalesModal({
                   required
                   value={ownerUsername}
                   onChange={e => setOwnerUsername(e.target.value)}
-                  placeholder="Username / Email Owner"
+                  placeholder="Username / Email Owner atau Admin Cabang"
                   className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs text-on-surface focus:border-primary outline-none"
                   disabled={voiding}
                 />
@@ -295,7 +297,7 @@ export default function ShiftSalesModal({
                   required
                   value={ownerPin}
                   onChange={e => setOwnerPin(e.target.value)}
-                  placeholder="PIN / Password Owner"
+                  placeholder="PIN / Password Owner atau Admin Cabang"
                   className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs text-on-surface focus:border-primary outline-none"
                   disabled={voiding}
                 />

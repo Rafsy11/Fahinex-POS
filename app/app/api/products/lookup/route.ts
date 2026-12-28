@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 
 const querySchema = z.object({
@@ -8,7 +8,7 @@ const querySchema = z.object({
 });
 
 export async function GET(request: NextRequest) {
-  const forbidden = requireRole(request, ['owner', 'cashier']);
+  const forbidden = requireRole(request, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(request);

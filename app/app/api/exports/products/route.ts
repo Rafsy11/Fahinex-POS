@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 import { jakartaDate } from '@/lib/date';
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   const { errorResponse, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   try {

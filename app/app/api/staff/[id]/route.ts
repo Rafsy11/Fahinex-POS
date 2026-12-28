@@ -82,7 +82,7 @@ export async function PATCH(
       if (effectiveRole !== 'owner' && !effectiveOutletId) {
         return {
           kind: 'validation_error' as const,
-          error: 'Kasir dan Staf Gudang wajib ditempatkan pada cabang tertentu.',
+          error: 'Admin Toko, Kasir, dan Staf Gudang wajib ditempatkan pada cabang tertentu.',
         };
       }
 

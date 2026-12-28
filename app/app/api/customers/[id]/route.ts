@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import {
+  isManagementRole,
+  MANAGEMENT_ROLES,
+  POS_OPERATOR_ROLES,
+  requireAuth,
+  requireRole,
+} from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
@@ -27,7 +33,7 @@ export async function GET(
   const { errorResponse, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const { id: rawId } = await params;
@@ -100,7 +106,7 @@ export async function PATCH(
   const { errorResponse, userId, userRole, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/customers/[id]');
@@ -120,8 +126,8 @@ export async function PATCH(
     }
 
     const { name, phone, stamp_delta, stamp_note } = parsed.data;
-    if (stamp_delta !== undefined && stamp_delta !== 0 && userRole !== 'owner') {
-      return apiError('forbidden', 'Penyesuaian stempel manual hanya dapat dilakukan oleh Pemilik.', 403);
+    if (stamp_delta !== undefined && stamp_delta !== 0 && !isManagementRole(userRole)) {
+      return apiError('forbidden', 'Penyesuaian stempel manual hanya dapat dilakukan oleh Pemilik atau Admin Toko.', 403);
     }
 
     let phoneNormalized: string | undefined;
@@ -188,7 +194,7 @@ export async function PATCH(
           `INSERT INTO warung.loyalty_stamp_ledger
            (customer_id, entry_type, stamps_delta, balance_after, note, created_by)
            VALUES ($1, 'manual_adjust', $2, $3, $4, $5)`,
-          [id, delta, nextBalance, stamp_note || 'Penyesuaian stempel oleh pemilik', userId || null]
+          [id, delta, nextBalance, stamp_note || (userRole === 'admin' ? 'Penyesuaian stempel oleh admin toko' : 'Penyesuaian stempel oleh pemilik'), userId || null]
         );
       }
 
@@ -246,7 +252,7 @@ export async function DELETE(
   const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/customers/[id]');

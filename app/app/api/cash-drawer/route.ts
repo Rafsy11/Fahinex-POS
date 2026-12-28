@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { getStoreSettings } from '@/lib/store-settings';
 import { ensureCupsProxy } from '@/lib/print/proxy';
@@ -24,7 +24,7 @@ const DRAWER_CMD = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0x19]);
  * Kirim sinyal buka laci kasir ke thermal printer via CUPS proxy secara RAW.
  */
 export async function POST(req: Request) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

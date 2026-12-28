@@ -33,12 +33,13 @@ interface StaffManagementTabProps {
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Pemilik',
+  admin: 'Admin Toko',
   cashier: 'Kasir',
   warehouse: 'Staf Gudang',
 };
 
 /**
- * Owner-only Staff & Access Management tab: create owner/cashier/warehouse accounts,
+ * Owner-only Staff & Access Management tab: create owner/admin/cashier/warehouse accounts,
  * assign staff explicitly to specific branches, edit roles, reset PINs, and toggle access safely.
  */
 export default function StaffManagementTab({ onToast }: StaffManagementTabProps) {
@@ -129,6 +130,8 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
     const normalizedRole: ManageableStaffRole =
       member.role === 'owner'
         ? 'owner'
+        : member.role === 'admin'
+        ? 'admin'
         : member.role === 'warehouse'
         ? 'warehouse'
         : 'cashier';
@@ -180,7 +183,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
     }
 
     if (role !== 'owner' && !selectedOutletId) {
-      setFormError('Pilih cabang penempatan untuk akun Kasir atau Staf Gudang.');
+      setFormError('Pilih cabang penempatan untuk akun Admin Toko, Kasir, atau Staf Gudang.');
       return;
     }
 
@@ -273,7 +276,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
             Karyawan &amp; Akses
           </h2>
           <p className="text-xs text-on-surface-variant mt-0.5">
-            Tambah akun kasir, staf gudang, atau pemilik, atur penempatan cabang, dan kelola akses secara instan.
+            Tambah akun kasir, staf gudang, admin toko, atau pemilik, atur penempatan cabang, dan kelola akses secara instan.
           </p>
         </div>
 
@@ -368,6 +371,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-medium border bg-surface-container-high text-on-surface border-outline-variant"
                       >
                         {member.role === 'owner' && <ShieldCheck size={12} className="text-on-surface-variant" aria-hidden="true" />}
+                        {member.role === 'admin' && <UserCog size={12} className="text-on-surface-variant" aria-hidden="true" />}
                         {member.role === 'warehouse' && <Boxes size={12} className="text-on-surface-variant" aria-hidden="true" />}
                         <span>{ROLE_LABELS[member.role] || member.role}</span>
                       </span>
@@ -445,7 +449,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
         onClose={() => { if (!saving) setFormOpen(false); }}
         dismissible={!saving}
         title={editing ? `Edit Karyawan: ${editing.username}` : 'Tambah Akun Karyawan'}
-        subtitle={editing ? 'Kosongkan PIN jika tidak ingin mengubah password.' : 'Buat kredensial masuk untuk kasir, staf gudang, atau pemilik baru.'}
+        subtitle={editing ? 'Kosongkan PIN jika tidak ingin mengubah password.' : 'Buat kredensial masuk untuk kasir, staf gudang, admin toko, atau pemilik baru.'}
         icon={editing ? <KeyRound size={18} aria-hidden="true" /> : <UserCog size={18} aria-hidden="true" />}
         maxWidth="28rem"
         footer={
@@ -530,12 +534,13 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
 
           <fieldset className="flex flex-col gap-2">
             <legend className="text-xs font-semibold text-on-surface mb-1">Peran / Hak Akses</legend>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {(
                 [
-                  { value: 'cashier', label: 'Kasir', desc: 'Transaksi counter' },
-                  { value: 'warehouse', label: 'Staf Gudang', desc: 'Stok, masuk & usul promo' },
-                  { value: 'owner', label: 'Pemilik', desc: 'Akses penuh' },
+                  { value: 'cashier', label: 'Kasir', desc: 'Transaksi counter & shift' },
+                  { value: 'warehouse', label: 'Staf Gudang', desc: 'Stok masuk & usul promo' },
+                  { value: 'admin', label: 'Admin Toko', desc: 'Kelola produk, stok & shift cabang' },
+                  { value: 'owner', label: 'Pemilik', desc: 'Akses penuh, laba rugi & pengaturan' },
                 ] as const
               ).map(opt => {
                 const disabledSelfDemote = Boolean(editing && editing.id === currentUserId && opt.value !== 'owner');
@@ -599,7 +604,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
             <p className="text-[0.6875rem] text-on-surface-variant leading-snug">
               {editing
                 ? 'Memindahkan cabang karyawan akan otomatis mencabut sesi aktifnya agar data stok cabang tetap sinkron.'
-                : 'Akun Kasir dan Staf Gudang hanya dapat mengakses katalog, stok, dan shift milik cabang ini.'}
+                : 'Akun Admin Toko, Kasir, dan Staf Gudang hanya dapat mengakses data milik cabang ini.'}
             </p>
           </div>
 
@@ -609,7 +614,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
               {!editing && <span className="text-error">*</span>}
             </label>
             <span id="staff-pin-hint" className="text-[0.6875rem] text-on-surface-variant">
-              Min. {minPinLen} karakter, wajib kombinasi huruf dan angka (contoh: {role === 'owner' ? 'Owner123' : 'Kasir1'}).
+              Min. {minPinLen} karakter, wajib kombinasi huruf dan angka (contoh: {role === 'owner' ? 'Owner123' : role === 'admin' ? 'Admin123' : 'Kasir1'}).
             </span>
             <input
               id="staff-pin"

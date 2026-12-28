@@ -1,4 +1,4 @@
-"""Staff account, role (`owner`/`cashier`/`warehouse`), and branch assignment operations."""
+"""Staff account, role (`owner`/`admin`/`cashier`/`warehouse`), and branch assignment operations."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from cli_anything.fahinex.utils.api_backend import FahinexClient
 
-VALID_STAFF_ROLES = ("owner", "cashier", "warehouse")
+VALID_STAFF_ROLES = ("owner", "admin", "cashier", "warehouse")
 
 
 def list_staff(client: FahinexClient) -> dict[str, Any]:
@@ -29,7 +29,7 @@ def create_staff(
     if role not in VALID_STAFF_ROLES:
         raise ValueError(f"Role tidak didukung: {role}. Gunakan salah satu dari {VALID_STAFF_ROLES}.")
     if role != "owner" and not (outlet_id and outlet_id.strip()):
-        raise ValueError("Akun cashier dan warehouse wajib menyertakan --outlet-id cabang penempatan.")
+        raise ValueError("Akun admin, cashier, dan warehouse wajib menyertakan --outlet-id cabang penempatan.")
 
     payload: dict[str, Any] = {
         "username": username.strip().lower(),

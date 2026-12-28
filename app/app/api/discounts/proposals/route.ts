@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { requireRole, resolveTenantContext, STOCK_OPERATOR_ROLES } from '@/lib/rbac';
 import { tenantQuery, withTenantTransaction } from '@/lib/transaction';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
@@ -98,7 +98,7 @@ const proposalSchema = z
  * Lists recent product/category discount proposals submitted by Warehouse (or Owner).
  */
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'warehouse']);
+  const forbidden = requireRole(req, STOCK_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -130,7 +130,7 @@ export async function GET(req: NextRequest) {
  * into `warung.owner_notifications` (`approval_status = 'pending'`) for Owner review.
  */
 export async function POST(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'warehouse']);
+  const forbidden = requireRole(req, STOCK_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -203,7 +203,8 @@ export async function POST(req: NextRequest) {
         previous = discRes.rows[0];
       }
 
-      let actorName = req.headers.get('x-user-role') === 'owner' ? 'Pemilik' : 'Staf Gudang';
+      const reqRole = req.headers.get('x-user-role');
+      let actorName = reqRole === 'owner' ? 'Pemilik' : reqRole === 'admin' ? 'Admin Toko' : 'Staf Gudang';
       if (userId) {
         const actorRes = await client.query<{ full_name: string }>(
           'SELECT full_name FROM core.users WHERE id = $1 LIMIT 1',

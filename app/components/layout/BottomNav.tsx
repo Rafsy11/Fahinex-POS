@@ -2,6 +2,7 @@
 
 import type { CashSession, OutletSummary } from '@/types/api';
 import type { PosMode } from '@/lib/pos/mode';
+import { getRoleLabel, isManagementRole, isOwnerRole } from '@/lib/roles';
 import React, { useEffect, useRef, useState } from 'react';
 import { Store, Shield, MessageSquareText, Menu, X, Printer, Calculator, Keyboard, Sun, Moon, LogOut, RefreshCw, BarChart3, ReceiptText, Building2, Check, Boxes } from 'lucide-react';
 import Link from 'next/link';
@@ -47,6 +48,8 @@ export default function BottomNav({
   switchingOutlet = false,
   onSwitchOutlet,
 }: BottomNavProps) {
+  const isOwner = isOwnerRole(userRole);
+  const isManager = isManagementRole(userRole);
   const [showMenu, setShowMenu] = useState(false);
   const sheetRef = useRef<HTMLDialogElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
@@ -104,7 +107,7 @@ export default function BottomNav({
           </div>
 
             <div className="grid grid-cols-3 gap-2">
-              {userRole === 'owner' && onToggleAi && (
+              {isOwner && onToggleAi && (
                 <button
                   type="button"
                   onClick={() => { onToggleAi(); setShowMenu(false); }}
@@ -138,7 +141,7 @@ export default function BottomNav({
                 </button>
               )}
 
-              {userRole === 'owner' && (
+              {isOwner && (
                 <Link
                   href="/pos/reports"
                   onClick={() => setShowMenu(false)}
@@ -210,7 +213,7 @@ export default function BottomNav({
               )}
             </div>
 
-            {outlets.length > 1 && onSwitchOutlet && (
+            {isOwner && outlets.length > 1 && onSwitchOutlet && (
               <div className="mt-3 pt-3 border-t border-outline-variant flex flex-col gap-2">
                 <span className="text-xs font-semibold text-on-surface-variant flex items-center gap-1.5">
                   <Building2 size={13} aria-hidden="true" />
@@ -247,7 +250,7 @@ export default function BottomNav({
               <span className="text-xs text-on-surface-variant font-medium">
                 Peran:{' '}
                 <strong className="text-on-surface">
-                  {userRole === 'owner' ? 'Pemilik' : userRole === 'warehouse' ? 'Staf Gudang' : 'Kasir'}
+                  {getRoleLabel(userRole)}
                 </strong>
               </span>
               <button
@@ -300,8 +303,8 @@ export default function BottomNav({
               <span className="text-[0.6875rem] mt-0.5">Kasir</span>
             </button>
 
-            {/* Mode Admin (Owner Only) */}
-            {userRole === 'owner' && (
+            {/* Mode Admin (Owner & Admin Toko) */}
+            {isManager && (
               <button
                 type="button"
                 onClick={() => onModeChange('admin')}

@@ -2,7 +2,7 @@ import { beginTransaction } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
   const { errorResponse, userId: cashierId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/cashier-sessions/close');

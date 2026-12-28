@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   const { errorResponse, userId, userRole, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rawSessionId = req.nextUrl.searchParams.get('sessionId');
@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
         if (ownerCheck.rows.length === 0) {
           return { notFound: true as const };
         }
-        if (userRole !== 'owner' && ownerCheck.rows[0].cashier_id !== userId) {
+        if (!isManagementRole(userRole) && ownerCheck.rows[0].cashier_id !== userId) {
           return { forbidden: true as const };
         }
       }
@@ -146,7 +146,7 @@ export async function POST(req: NextRequest) {
   const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/cashier-sessions/cash-movements');

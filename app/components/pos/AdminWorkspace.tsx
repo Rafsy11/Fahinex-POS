@@ -35,6 +35,7 @@ import {
   readAdminSidebarCollapsed,
   writeAdminSidebarCollapsed,
 } from '@/lib/pos/admin-sidebar';
+import { isOwnerRole } from '@/lib/roles';
 import ModalDialog from '@/components/ui/ModalDialog';
 import { SkeletonWorkspaceTab } from '@/components/ui/Skeleton';
 
@@ -146,10 +147,13 @@ type AdminTab =
   | 'staff'
   | 'settings';
 
+const OWNER_ONLY_TABS: ReadonlySet<AdminTab> = new Set(['accounting', 'staff', 'settings']);
+
 interface AdminWorkspaceProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   scannedBarcode?: { code: string; timestamp: number } | null;
   initialTab?: 'products' | 'settings' | 'staff' | 'procurement';
+  userRole?: string;
   tenantId?: string;
   outletId?: string;
   onSwitchOutlet?: (outletId: string) => void;
@@ -171,21 +175,28 @@ interface NavItem {
  * @param props.onToast Toast notification handler
  * @param props.scannedBarcode Latest barcode scanned from hardware/camera
  * @param props.initialTab Optional initial active tab
+ * @param props.userRole Role of the active user (`'owner'` sees all tabs; `'admin'` hides accounting/staff/settings)
  * @param props.tenantId Active tenant identifier for device-scoped settings
  * @param props.outletId Active outlet identifier for device-scoped settings
- * @example <AdminWorkspace onToast={showToast} initialTab="products" />
+ * @example <AdminWorkspace onToast={showToast} initialTab="products" userRole="admin" />
  */
 export default function AdminWorkspace({
   onToast,
   scannedBarcode,
   initialTab = 'products',
+  userRole = 'owner',
   tenantId,
   outletId,
   onSwitchOutlet,
   onOutletsChanged,
   refreshSignal = 0,
 }: AdminWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const isOwner = isOwnerRole(userRole);
+  const sanitizeTab = useCallback(
+    (tab: AdminTab): AdminTab => (!isOwner && OWNER_ONLY_TABS.has(tab) ? 'products' : tab),
+    [isOwner]
+  );
+  const [activeTab, setActiveTab] = useState<AdminTab>(() => sanitizeTab(initialTab));
   const [loyaltyEnabled, setLoyaltyEnabled] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -200,9 +211,15 @@ export default function AdminWorkspace({
 
   useDeferredEffect(() => {
     if (initialTab) {
-      setActiveTab(initialTab);
+      setActiveTab(sanitizeTab(initialTab));
     }
-  }, [initialTab]);
+  }, [initialTab, sanitizeTab]);
+
+  useDeferredEffect(() => {
+    if (!isOwner && OWNER_ONLY_TABS.has(activeTab)) {
+      setActiveTab('products');
+    }
+  }, [isOwner, activeTab]);
 
   const fetchLoyaltyEnabled = useCallback(async () => {
     try {
@@ -213,13 +230,13 @@ export default function AdminWorkspace({
         const nextEnabled = Boolean(data.program.enabled);
         setLoyaltyEnabled(nextEnabled);
         if (!nextEnabled) {
-          setActiveTab(prev => (prev === 'loyalty' ? 'settings' : prev));
+          setActiveTab(prev => (prev === 'loyalty' ? (isOwner ? 'settings' : 'products') : prev));
         }
       }
     } catch {
       // Keep previous loyalty toggle state on transient errors
     }
-  }, []);
+  }, [isOwner]);
 
   useDeferredEffect(() => {
     void fetchLoyaltyEnabled();
@@ -231,7 +248,7 @@ export default function AdminWorkspace({
       if (detail && typeof detail.enabled === 'boolean') {
         setLoyaltyEnabled(detail.enabled);
         if (!detail.enabled) {
-          setActiveTab(prev => (prev === 'loyalty' ? 'settings' : prev));
+          setActiveTab(prev => (prev === 'loyalty' ? (isOwner ? 'settings' : 'products') : prev));
         }
       } else {
         void fetchLoyaltyEnabled();
@@ -248,7 +265,7 @@ export default function AdminWorkspace({
       window.removeEventListener(LOYALTY_SETTINGS_EVENT, onLoyaltyUpdated);
       window.removeEventListener('storage', onStorage);
     };
-  }, [fetchLoyaltyEnabled]);
+  }, [fetchLoyaltyEnabled, isOwner]);
 
   useDeferredEffect(() => {
     setSidebarCollapsed(readAdminSidebarCollapsed());
@@ -480,14 +497,19 @@ export default function AdminWorkspace({
   ];
 
   const financeTeamNav: NavItem[] = [
-    { id: 'accounting', label: 'Laba Rugi & Neraca', icon: <TrendingUp size={16} /> },
+    ...(isOwner
+      ? [{ id: 'accounting' as const, label: 'Laba Rugi & Neraca', icon: <TrendingUp size={16} /> }]
+      : []),
     { id: 'expenses', label: 'Pengeluaran (OPEX)', icon: <Receipt size={16} />, buttonId: 'btn-admin-tab-expenses' },
     ...(loyaltyEnabled
       ? [{ id: 'loyalty' as const, label: 'Member & Stempel', icon: <Award size={16} />, buttonId: 'btn-admin-tab-loyalty' }]
       : []),
     { id: 'sessions', label: 'Rekonsiliasi Shift', icon: <Wallet size={16} /> },
-    { id: 'staff', label: 'Karyawan & Akses', icon: <UserCog size={16} />, buttonId: 'btn-admin-tab-staff' },
+    ...(isOwner
+      ? [{ id: 'staff' as const, label: 'Karyawan & Akses', icon: <UserCog size={16} />, buttonId: 'btn-admin-tab-staff' }]
+      : []),
   ];
+  const secondaryGroupLabel = isOwner ? 'Keuangan & Tim' : 'Operasional & Shift';
 
   const settingsNavItem: NavItem = {
     id: 'settings',
@@ -625,14 +647,16 @@ export default function AdminWorkspace({
             />
           ) : (
             <span className="hidden lg:block font-semibold text-xs text-on-surface-variant px-3 pt-2.5 pb-1 select-none shrink-0 truncate">
-              Keuangan &amp; Tim
+              {secondaryGroupLabel}
             </span>
           )}
           {financeTeamNav.map(renderNavButton)}
 
-          <div className="shrink-0 flex lg:flex-col lg:mt-auto lg:pt-1.5 lg:border-t lg:border-outline-variant">
-            {renderNavButton(settingsNavItem)}
-          </div>
+          {isOwner && (
+            <div className="shrink-0 flex lg:flex-col lg:mt-auto lg:pt-1.5 lg:border-t lg:border-outline-variant">
+              {renderNavButton(settingsNavItem)}
+            </div>
+          )}
         </nav>
 
         {/* Pointer-convenience right-edge rail trigger (desktop only) */}
@@ -677,7 +701,7 @@ export default function AdminWorkspace({
         key={`admin-tab-${activeTab}-${refreshSignal}`}
         className="flex-1 min-w-0 flex flex-col lg:flex-row gap-3.5 lg:overflow-hidden lg:h-full max-w-[1440px] w-full"
       >
-        {activeTab === 'settings' && (
+        {activeTab === 'settings' && isOwner && (
           <StoreSettingsTab
             onToast={onToast}
             tenantId={tenantId}
@@ -687,7 +711,7 @@ export default function AdminWorkspace({
           />
         )}
 
-        {activeTab === 'staff' && <StaffManagementTab onToast={onToast} />}
+        {activeTab === 'staff' && isOwner && <StaffManagementTab onToast={onToast} />}
 
         {activeTab === 'products' && (
           <ProductManagementTab
@@ -701,7 +725,7 @@ export default function AdminWorkspace({
           />
         )}
 
-        {activeTab === 'accounting' && (
+        {activeTab === 'accounting' && isOwner && (
           <div className="flex-1 min-w-0 overflow-y-auto h-full w-full">
             <FinancialAccountingTab />
           </div>
@@ -715,7 +739,7 @@ export default function AdminWorkspace({
 
         {activeTab === 'loyalty' && loyaltyEnabled && (
           <div className="flex-1 min-w-0 overflow-y-auto h-full w-full">
-            <LoyaltyMembersTab onToast={onToast} />
+            <LoyaltyMembersTab onToast={onToast} canEditProgram={isOwner} />
           </div>
         )}
 
@@ -887,7 +911,7 @@ export default function AdminWorkspace({
 
             <div className="flex flex-col gap-1.5 pt-3 border-t border-outline-variant/60">
               <span className="text-[0.6875rem] font-semibold uppercase tracking-wide text-on-surface-variant px-1">
-                Keuangan &amp; Tim
+                {secondaryGroupLabel}
               </span>
               <div className="grid grid-cols-1 gap-1">
                 {financeTeamNav.map(item => (
@@ -912,24 +936,26 @@ export default function AdminWorkspace({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-outline-variant/60">
-              <button
-                type="button"
-                aria-current={activeTab === settingsNavItem.id ? 'page' : undefined}
-                onClick={() => {
-                  setActiveTab(settingsNavItem.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-sm text-left border transition-colors cursor-pointer ${
-                  activeTab === settingsNavItem.id
-                    ? 'bg-surface-container-high text-on-surface border-outline-variant font-semibold'
-                    : 'border-transparent text-on-surface-variant hover:bg-surface-container-high/50 hover:text-on-surface'
-                }`}
-              >
-                <span className="shrink-0" aria-hidden="true">{settingsNavItem.icon}</span>
-                <span>{settingsNavItem.label}</span>
-              </button>
-            </div>
+            {isOwner && (
+              <div className="pt-3 border-t border-outline-variant/60">
+                <button
+                  type="button"
+                  aria-current={activeTab === settingsNavItem.id ? 'page' : undefined}
+                  onClick={() => {
+                    setActiveTab(settingsNavItem.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-sm text-left border transition-colors cursor-pointer ${
+                    activeTab === settingsNavItem.id
+                      ? 'bg-surface-container-high text-on-surface border-outline-variant font-semibold'
+                      : 'border-transparent text-on-surface-variant hover:bg-surface-container-high/50 hover:text-on-surface'
+                  }`}
+                >
+                  <span className="shrink-0" aria-hidden="true">{settingsNavItem.icon}</span>
+                  <span>{settingsNavItem.label}</span>
+                </button>
+              </div>
+            )}
           </div>
         </ModalDialog>
       </div>

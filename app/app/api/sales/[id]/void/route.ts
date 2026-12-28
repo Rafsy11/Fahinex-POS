@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { beginTransaction } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit, getRateLimitActor, rateLimiter } from '@/lib/rate-limiter';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { apiError, parseUuidParam, schemaNotReadyResponse } from '@/lib/api/response';
@@ -22,8 +22,8 @@ const voidSaleSchema = z.object({
 /**
  * POST /api/sales/[id]/void
  * Atomically performs a full-transaction void/retur on a `completed` sale.
- * - Owners can void directly.
- * - Cashiers must supply valid same-tenant owner credentials (supervisor override).
+ * - Owners and same-outlet Admins can void directly.
+ * - Cashiers must supply valid same-tenant Owner or same-outlet Admin credentials (supervisor override).
  * - Rejects void when linked consignment rows are already marked `paid`.
  * - Restores catalog stock (`void_return`), removes unpaid consignment rows, reverses loyalty stamps,
  *   and optionally records a `cash_out` movement on the active shift when voiding a closed-shift cash/split sale.
@@ -39,7 +39,7 @@ export async function POST(
   const { errorResponse, userId, userRole, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/sales/[id]/void');
@@ -72,8 +72,8 @@ export async function POST(
   const userAgent = getUserAgent(req);
   let authorizedById = userId;
 
-  // Cashiers must obtain timing-safe same-tenant owner supervisor authorization
-  if (userRole !== 'owner') {
+  // Cashiers must obtain timing-safe same-tenant owner or same-outlet admin supervisor authorization
+  if (!isManagementRole(userRole)) {
     const authRateKey = `void_auth:${getRateLimitActor(req)}`;
     if (rateLimiter.isRateLimited(authRateKey, VOID_AUTH_MAX_ATTEMPTS, VOID_AUTH_WINDOW_MS)) {
       const retryAfter = rateLimiter.getTimeUntilReset(authRateKey, VOID_AUTH_WINDOW_MS);
@@ -92,7 +92,7 @@ export async function POST(
     if (!ownerIdentifier || !owner_pin) {
       return apiError(
         'owner_authorization_required',
-        'Void transaksi selesai wajib otorisasi Username dan PIN Owner.',
+        'Void transaksi selesai wajib otorisasi Username dan PIN Owner atau Admin Cabang.',
         403
       );
     }
@@ -103,12 +103,12 @@ export async function POST(
          FROM core.users u
          JOIN core.tenant_memberships m ON m.user_id = u.id
          WHERE m.tenant_id = $1
-           AND m.role = 'owner'
+           AND (m.role = 'owner' OR (m.role = 'admin' AND m.outlet_id = $3))
            AND m.is_active = true
            AND u.is_active = true
            AND (LOWER(u.username) = $2 OR LOWER(u.email) = $2)
          LIMIT 1`,
-        [tenantContext.tenantId, ownerIdentifier]
+        [tenantContext.tenantId, ownerIdentifier, tenantContext.outletId]
       );
 
       const candidate = ownerLookup.rows[0];
@@ -131,7 +131,7 @@ export async function POST(
         });
         return apiError(
           'owner_authorization_required',
-          'Username atau PIN Owner tidak valid untuk toko ini.',
+          'Username atau PIN Owner / Admin Cabang tidak valid untuk cabang ini.',
           403
         );
       }

@@ -2,7 +2,13 @@ import { beginTransaction, withTenantRead } from '@/lib/transaction';
 import { logStockChange, productFields, validateConsignmentPricing } from '@/lib/product-write';
 import { NextResponse } from 'next/server';
 import { db as pool } from '@/lib/db';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import {
+  CATALOG_READ_ROLES,
+  isManagementRole,
+  MANAGEMENT_ROLES,
+  requireRole,
+  resolveTenantContext,
+} from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, escapeLikePattern, parseIntQueryParam, parseUuidParam } from '@/lib/api/response';
@@ -13,14 +19,14 @@ const MAX_PRODUCTS_OFFSET = 500_000;
 const DEFAULT_REORDER_THRESHOLD = 5;
 
 export async function GET(req: Request) {
-  const forbidden = requireRole(req, ['owner', 'cashier', 'warehouse']);
+  const forbidden = requireRole(req, CATALOG_READ_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
   if (!tenantRes.ok) return tenantRes.errorResponse;
   const tenantCtx = tenantRes.context;
 
-  const isOwner = req.headers.get('x-user-role') === 'owner';
+  const isOwner = isManagementRole(req.headers.get('x-user-role'));
   const { searchParams } = new URL(req.url);
   const rawSearch = searchParams.get('search')?.trim() || '';
   const rawSort = searchParams.get('sort')?.trim().toLowerCase() || '';
@@ -172,7 +178,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

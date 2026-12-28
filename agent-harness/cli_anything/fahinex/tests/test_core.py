@@ -443,19 +443,20 @@ def test_staff_branch_assignment_warehouse_role_and_session_policy():
 
     with tempfile.TemporaryDirectory() as tmp:
         _, client = _make_client(tmp, handler)
-        # 1. Warehouse/cashier without outlet_id is rejected before HTTP
-        with pytest.raises(ValueError, match="outlet-id"):
-            staff_ops.create_staff(
-                client,
-                username="gudang1",
-                full_name="Budi Gudang",
-                role="warehouse",
-                pin="123456",
-                outlet_id=None,
-                dry_run=True,
-            )
+        # 1. Warehouse/cashier/admin without outlet_id is rejected before HTTP
+        for scoped_role in ("warehouse", "admin"):
+            with pytest.raises(ValueError, match="outlet-id"):
+                staff_ops.create_staff(
+                    client,
+                    username=f"{scoped_role}1",
+                    full_name=f"Budi {scoped_role.title()}",
+                    role=scoped_role,
+                    pin="Admin123",
+                    outlet_id=None,
+                    dry_run=True,
+                )
 
-        # 2. Warehouse with explicit outlet_id succeeds in dry-run
+        # 2. Warehouse and admin with explicit outlet_id succeed in dry-run
         created = staff_ops.create_staff(
             client,
             username="gudang1",
@@ -468,6 +469,19 @@ def test_staff_branch_assignment_warehouse_role_and_session_policy():
         assert created["dry_run"] is True
         assert created["payload"]["role"] == "warehouse"
         assert created["payload"]["outlet_id"] == outlet_all
+
+        created_admin = staff_ops.create_staff(
+            client,
+            username="admin01",
+            full_name="Rina Admin",
+            role="admin",
+            pin="Admin123",
+            outlet_id=outlet_all,
+            dry_run=True,
+        )
+        assert created_admin["dry_run"] is True
+        assert created_admin["payload"]["role"] == "admin"
+        assert created_admin["payload"]["outlet_id"] == outlet_all
 
         # 3. Reassign branch dry-run
         moved = staff_ops.update_staff(client, staff_id, {"outlet_id": outlet_all}, dry_run=True)

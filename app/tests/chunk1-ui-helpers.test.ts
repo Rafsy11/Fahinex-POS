@@ -33,6 +33,11 @@ test('sanitizePosMode coerces agent, enforces owner-only admin, and handles defa
 
     { name: 'admin for owner -> admin', raw: 'admin', role: 'owner', expected: 'admin' },
     { name: 'padded Admin for owner -> admin', raw: ' Admin ', role: 'owner', expected: 'admin' },
+    { name: 'admin for admin role -> admin', raw: 'admin', role: 'admin', expected: 'admin' },
+    { name: 'null for admin role with defaultOwnerAdmin -> admin', raw: null, role: 'admin', expected: 'admin' },
+    { name: 'warung for admin role -> warung', raw: 'warung', role: 'admin', expected: 'warung' },
+    { name: 'agent for admin role -> warung', raw: 'agent', role: 'admin', expected: 'warung' },
+    { name: 'whitespace for admin role with defaultOwnerAdmin=false -> warung', raw: '  ', role: 'admin', defaultOwnerAdmin: false, expected: 'warung' },
     { name: 'admin for cashier -> warung', raw: 'admin', role: 'cashier', expected: 'warung' },
     { name: 'admin for agent_operator -> warung', raw: 'admin', role: 'agent_operator', expected: 'warung' },
     { name: 'admin for missing role -> warung', raw: 'admin', role: null, expected: 'warung' },

@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireRole, resolveTenantContext } from '@/lib/rbac';
+import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const res =
-      userRole === 'owner'
+      isManagementRole(userRole)
         ? await tenantQuery(
             tenantCtx,
             'SELECT id, transaction_code, status, total_amount, payment_method FROM warung.sales WHERE id = $1',

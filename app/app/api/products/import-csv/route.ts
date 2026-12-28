@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { beginTransaction } from '@/lib/transaction';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { MANAGEMENT_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { MAX_CSV_IMPORT_ROWS, type CsvProductRow } from '@/lib/products/csv';
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
   const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, MANAGEMENT_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/products/import-csv');

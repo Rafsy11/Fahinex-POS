@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAuth, requireRole } from '@/lib/rbac';
+import { OWNER_ONLY_ROLES, POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { apiError, schemaNotReadyResponse } from '@/lib/api/response';
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   const { errorResponse, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner', 'cashier']);
+  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   try {
@@ -68,7 +68,7 @@ export async function PATCH(req: NextRequest) {
   const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, ['owner']);
+  const forbidden = requireRole(req, OWNER_ONLY_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/loyalty/settings');
