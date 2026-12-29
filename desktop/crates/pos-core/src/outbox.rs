@@ -91,6 +91,16 @@ pub struct OutboxReceiptSnapshot {
     pub discount: f64,
     pub payment_received: f64,
     pub change: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_rate_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_inclusive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_base_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_amount: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -890,6 +900,11 @@ mod tests {
                 discount: 0.0,
                 payment_received: 30_000.0,
                 change: 5_000.0,
+                tax_label: None,
+                tax_rate_pct: None,
+                tax_inclusive: None,
+                tax_base_amount: None,
+                tax_amount: None,
             },
         }
     }

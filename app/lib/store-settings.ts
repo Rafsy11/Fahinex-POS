@@ -31,6 +31,11 @@ const SELECT_OUTLET_SETTINGS_SQL = `
     session_duration_hours,
     remember_me_enabled,
     onboarding_dismissed,
+    tax_enabled,
+    tax_label,
+    tax_rate_pct::float AS tax_rate_pct,
+    tax_inclusive,
+    store_npwp,
     updated_at::text AS updated_at
   FROM core.outlets
   WHERE id = $1
@@ -55,6 +60,11 @@ const SELECT_DEFAULT_OUTLET_SQL = `
     session_duration_hours,
     remember_me_enabled,
     onboarding_dismissed,
+    tax_enabled,
+    tax_label,
+    tax_rate_pct::float AS tax_rate_pct,
+    tax_inclusive,
+    store_npwp,
     updated_at::text AS updated_at
   FROM core.outlets
   WHERE is_default = true
@@ -80,6 +90,11 @@ const SELECT_LEGACY_STORE_SETTINGS_SQL = `
     session_duration_hours,
     remember_me_enabled,
     onboarding_dismissed,
+    tax_enabled,
+    tax_label,
+    tax_rate_pct::float AS tax_rate_pct,
+    tax_inclusive,
+    store_npwp,
     updated_at::text AS updated_at
   FROM core.store_settings
   WHERE id = 1
@@ -103,6 +118,11 @@ const OUTLET_COLUMN_MAP: Record<keyof StoreSettingsPatch, string> = {
   session_duration_hours: 'session_duration_hours',
   remember_me_enabled: 'remember_me_enabled',
   onboarding_dismissed: 'onboarding_dismissed',
+  tax_enabled: 'tax_enabled',
+  tax_label: 'tax_label',
+  tax_rate_pct: 'tax_rate_pct',
+  tax_inclusive: 'tax_inclusive',
+  store_npwp: 'store_npwp',
 };
 
 /**
@@ -177,6 +197,17 @@ export async function getPublicStoreBranding(tenantSlug?: string | null): Promis
       }
     }
 
+    // In explicit multi-tenant SaaS mode, avoid exposing the first/default tenant's store name
+    // when `/login` is accessed without `?tenant=<slug>`.
+    if (!cleanSlug && process.env.REQUIRE_EXPLICIT_TENANT_MEMBERSHIP === 'true') {
+      return {
+        store_name: 'Fahinex POS',
+        store_subtitle: DEFAULT_STORE_SETTINGS.store_subtitle,
+        session_duration_hours: DEFAULT_STORE_SETTINGS.session_duration_hours,
+        remember_me_enabled: DEFAULT_STORE_SETTINGS.remember_me_enabled,
+      };
+    }
+
     const legacy = await db.query(SELECT_LEGACY_STORE_SETTINGS_SQL);
     if (legacy.rows.length > 0) {
       const normalized = normalizeStoreSettings(legacy.rows[0] as Partial<StoreSettings>);
@@ -249,6 +280,11 @@ export async function updateStoreSettings(
          session_duration_hours,
          remember_me_enabled,
          onboarding_dismissed,
+         tax_enabled,
+         tax_label,
+         tax_rate_pct::float AS tax_rate_pct,
+         tax_inclusive,
+         store_npwp,
          updated_at::text AS updated_at`,
       outletValues
     );

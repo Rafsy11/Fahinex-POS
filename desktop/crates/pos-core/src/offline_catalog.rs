@@ -18,6 +18,88 @@ const DEFAULT_CUSTOMER_LIMIT: usize = 50;
 const MAX_CUSTOMER_LIMIT: usize = 200;
 const MAX_ITEM_QUANTITY: f64 = 10_000.0;
 const WIB_OFFSET_SECONDS: i32 = 7 * 3600;
+const MAX_TAX_RATE_PCT: f64 = 50.0;
+
+#[derive(Debug, Clone, PartialEq)]
+struct OfflineTaxBreakdown {
+    tax_label: Option<String>,
+    tax_rate_pct: Option<f64>,
+    tax_inclusive: Option<bool>,
+    tax_base_amount: Option<f64>,
+    tax_amount: Option<f64>,
+    grand_total: f64,
+}
+
+fn calculate_offline_order_tax(
+    net_after_discount: f64,
+    store_settings: Option<&serde_json::Value>,
+) -> OfflineTaxBreakdown {
+    let safe_net = (net_after_discount.max(0.0) * 100.0).round() / 100.0;
+    let empty = OfflineTaxBreakdown {
+        tax_label: None,
+        tax_rate_pct: None,
+        tax_inclusive: None,
+        tax_base_amount: None,
+        tax_amount: None,
+        grand_total: safe_net,
+    };
+
+    let Some(settings) = store_settings else {
+        return empty;
+    };
+    let tax_enabled = settings
+        .get("tax_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !tax_enabled || safe_net <= 0.0 {
+        return empty;
+    }
+    let raw_rate = settings
+        .get("tax_rate_pct")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    if !raw_rate.is_finite() || raw_rate <= 0.0 {
+        return empty;
+    }
+    let rate_pct = (raw_rate.clamp(0.0, MAX_TAX_RATE_PCT) * 100.0).round() / 100.0;
+    let tax_inclusive = settings
+        .get("tax_inclusive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let label = settings
+        .get("tax_label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("PPN")
+        .chars()
+        .take(24)
+        .collect::<String>();
+
+    if tax_inclusive {
+        let base_amount = (safe_net / (1.0 + rate_pct / 100.0)).round();
+        let tax_amount = ((safe_net - base_amount).max(0.0) * 100.0).round() / 100.0;
+        OfflineTaxBreakdown {
+            tax_label: Some(label),
+            tax_rate_pct: Some(rate_pct),
+            tax_inclusive: Some(true),
+            tax_base_amount: Some(base_amount),
+            tax_amount: Some(tax_amount),
+            grand_total: safe_net,
+        }
+    } else {
+        let tax_amount = (safe_net * rate_pct / 100.0).round();
+        let grand_total = ((safe_net + tax_amount) * 100.0).round() / 100.0;
+        OfflineTaxBreakdown {
+            tax_label: Some(label),
+            tax_rate_pct: Some(rate_pct),
+            tax_inclusive: Some(false),
+            tax_base_amount: Some(safe_net),
+            tax_amount: Some(tax_amount),
+            grand_total,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalScopeInput {
@@ -1158,7 +1240,23 @@ impl OfflineCatalogStore {
             return Err("Diskon tidak boleh melebihi subtotal transaksi.".to_string());
         }
 
-        let payable = ((input.total_amount - input.discount).max(0.0) * 100.0).round() / 100.0;
+        let store_settings_json: Option<serde_json::Value> = self
+            .db
+            .with_conn(|conn| {
+                let raw: Option<String> = conn
+                    .query_row(
+                        "SELECT settings_json FROM local_store_settings WHERE scope_key = ?1",
+                        params![&scope_key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Ok(raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()))
+            })
+            .unwrap_or(None);
+
+        let net_before_tax = ((input.total_amount - input.discount).max(0.0) * 100.0).round() / 100.0;
+        let tax_calc = calculate_offline_order_tax(net_before_tax, store_settings_json.as_ref());
+        let payable = tax_calc.grand_total;
         if input.payment_received + 0.005 < payable {
             return Err("Uang tunai diterima kurang dari total tagihan.".to_string());
         }
@@ -1276,6 +1374,11 @@ impl OfflineCatalogStore {
                     discount: input.discount,
                     payment_received: input.payment_received,
                     change: input.change_given,
+                    tax_label: tax_calc.tax_label.clone(),
+                    tax_rate_pct: tax_calc.tax_rate_pct,
+                    tax_inclusive: tax_calc.tax_inclusive,
+                    tax_base_amount: tax_calc.tax_base_amount,
+                    tax_amount: tax_calc.tax_amount,
                 };
                 let existing_entry = OutboxStore::enqueue_in_tx(
                     tx,
@@ -1422,6 +1525,11 @@ impl OfflineCatalogStore {
                     discount: input.discount,
                     payment_received: input.payment_received,
                     change: input.change_given,
+                    tax_label: tax_calc.tax_label.clone(),
+                    tax_rate_pct: tax_calc.tax_rate_pct,
+                    tax_inclusive: tax_calc.tax_inclusive,
+                    tax_base_amount: tax_calc.tax_base_amount,
+                    tax_amount: tax_calc.tax_amount,
                 },
             };
 
@@ -2406,6 +2514,11 @@ mod tests {
                         discount: disc,
                         payment_received: total - disc,
                         change: 0.0,
+                        tax_label: None,
+                        tax_rate_pct: None,
+                        tax_inclusive: None,
+                        tax_base_amount: None,
+                        tax_amount: None,
                     },
                 })
                 .unwrap();
@@ -2791,5 +2904,140 @@ mod tests {
             })
             .unwrap_err();
         assert!(wh_err.contains("Gudang"));
+    }
+
+    #[test]
+    fn offline_checkout_calculates_inclusive_and_exclusive_tax_accurately() {
+        let store = test_catalog();
+        let prod_id = Uuid::new_v4().to_string();
+
+        // 1. Inclusive PPN 11%: Rp 111.000 -> DPP 100.000 + Tax 11.000, payable stays 111.000
+        let mut inc_scope = sample_scope();
+        inc_scope.scope_key = "tax-inc:o1".to_string();
+        let inc_settings = serde_json::json!({
+            "tax_enabled": true,
+            "tax_label": "PPN",
+            "tax_rate_pct": 11.0,
+            "tax_inclusive": true
+        })
+        .to_string();
+        store
+            .cache_full_snapshot(
+                inc_scope,
+                vec![LocalProductInput {
+                    sell_price: "111000".to_string(),
+                    ..sample_product(&prod_id, "8992001", "Paket Inclusive", 10)
+                }],
+                vec![],
+                vec![],
+                None,
+                Some(inc_settings),
+            )
+            .unwrap();
+        let inc_res = store
+            .checkout_cash(OfflineCashCheckoutInput {
+                scope_key: "tax-inc:o1".to_string(),
+                checkout_key: None,
+                offline_receipt_code: None,
+                cashier_name: "Kasir".to_string(),
+                total_amount: 111_000.0,
+                discount: 0.0,
+                payment_received: 120_000.0,
+                change_given: 9_000.0,
+                items: vec![OutboxSaleItemPayload {
+                    product_id: Some(prod_id.clone()),
+                    is_manual: false,
+                    custom_name: None,
+                    barcode: Some("8992001".to_string()),
+                    name: Some("Paket Inclusive".to_string()),
+                    quantity: 1.0,
+                    unit_price: 111_000.0,
+                    subtotal: 111_000.0,
+                }],
+                customer_id: None,
+                redeem_loyalty_reward: false,
+            })
+            .unwrap();
+        assert_eq!(inc_res.entry.receipt_snapshot.total, 111_000.0);
+        assert_eq!(inc_res.entry.receipt_snapshot.tax_base_amount, Some(100_000.0));
+        assert_eq!(inc_res.entry.receipt_snapshot.tax_amount, Some(11_000.0));
+        assert_eq!(inc_res.entry.receipt_snapshot.tax_inclusive, Some(true));
+
+        // 2. Exclusive PB1 10%: Rp 50.000 -> DPP 50.000 + Tax 5.000, payable 55.000
+        let mut exc_scope = sample_scope();
+        exc_scope.scope_key = "tax-exc:o1".to_string();
+        let exc_settings = serde_json::json!({
+            "tax_enabled": true,
+            "tax_label": "PB1",
+            "tax_rate_pct": 10.0,
+            "tax_inclusive": false
+        })
+        .to_string();
+        store
+            .cache_full_snapshot(
+                exc_scope,
+                vec![LocalProductInput {
+                    sell_price: "50000".to_string(),
+                    ..sample_product(&prod_id, "8992002", "Menu Exclusive", 10)
+                }],
+                vec![],
+                vec![],
+                None,
+                Some(exc_settings),
+            )
+            .unwrap();
+        let underpay = store.checkout_cash(OfflineCashCheckoutInput {
+            scope_key: "tax-exc:o1".to_string(),
+            checkout_key: None,
+            offline_receipt_code: None,
+            cashier_name: "Kasir".to_string(),
+            total_amount: 50_000.0,
+            discount: 0.0,
+            payment_received: 50_000.0,
+            change_given: 0.0,
+            items: vec![OutboxSaleItemPayload {
+                product_id: Some(prod_id.clone()),
+                is_manual: false,
+                custom_name: None,
+                barcode: Some("8992002".to_string()),
+                name: Some("Menu Exclusive".to_string()),
+                quantity: 1.0,
+                unit_price: 50_000.0,
+                subtotal: 50_000.0,
+            }],
+            customer_id: None,
+            redeem_loyalty_reward: false,
+        });
+        assert!(underpay.is_err(), "payment below tax-exclusive grand total must fail");
+
+        let exc_res = store
+            .checkout_cash(OfflineCashCheckoutInput {
+                scope_key: "tax-exc:o1".to_string(),
+                checkout_key: None,
+                offline_receipt_code: None,
+                cashier_name: "Kasir".to_string(),
+                total_amount: 50_000.0,
+                discount: 0.0,
+                payment_received: 60_000.0,
+                change_given: 5_000.0,
+                items: vec![OutboxSaleItemPayload {
+                    product_id: Some(prod_id),
+                    is_manual: false,
+                    custom_name: None,
+                    barcode: Some("8992002".to_string()),
+                    name: Some("Menu Exclusive".to_string()),
+                    quantity: 1.0,
+                    unit_price: 50_000.0,
+                    subtotal: 50_000.0,
+                }],
+                customer_id: None,
+                redeem_loyalty_reward: false,
+            })
+            .unwrap();
+        assert_eq!(exc_res.entry.receipt_snapshot.total, 55_000.0);
+        assert_eq!(exc_res.entry.receipt_snapshot.tax_base_amount, Some(50_000.0));
+        assert_eq!(exc_res.entry.receipt_snapshot.tax_amount, Some(5_000.0));
+        assert_eq!(exc_res.entry.receipt_snapshot.tax_inclusive, Some(false));
+        assert_eq!(exc_res.entry.receipt_snapshot.tax_label.as_deref(), Some("PB1"));
     }
 }

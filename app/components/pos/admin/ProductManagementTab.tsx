@@ -100,6 +100,7 @@ export default function ProductManagementTab({
   const [csvErrors, setCsvErrors] = useState<CsvParseError[]>([]);
   const [csvFileName, setCsvFileName] = useState('');
   const [importingCsv, setImportingCsv] = useState(false);
+  const [csvImportProgress, setCsvImportProgress] = useState('');
   const [parsingImportFile, setParsingImportFile] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
@@ -482,19 +483,30 @@ export default function ProductManagementTab({
   const handleCommitCsvImport = async () => {
     if (csvRows.length === 0 || importingCsv) return;
     setImportingCsv(true);
+    const CHUNK_SIZE = 500;
+    let totalCreated = 0;
+    let totalUpdated = 0;
     try {
-      const res = await fetch('/api/products/import-csv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rows: csvRows }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onToast(extractApiError(data, 'Gagal mengimpor CSV produk.').message, 'error');
-        return;
+      for (let i = 0; i < csvRows.length; i += CHUNK_SIZE) {
+        const chunk = csvRows.slice(i, i + CHUNK_SIZE);
+        setCsvImportProgress(
+          `Mengimpor ${Math.min(i + chunk.length, csvRows.length)} / ${csvRows.length} produk...`
+        );
+        const res = await fetch('/api/products/import-csv', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: chunk }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          onToast(extractApiError(data, 'Gagal mengimpor katalog produk.').message, 'error');
+          return;
+        }
+        totalCreated += Number(data.created || 0);
+        totalUpdated += Number(data.updated || 0);
       }
       onToast(
-        `Impor CSV selesai: ${data.created || 0} baru, ${data.updated || 0} diperbarui.`,
+        `Impor selesai: ${totalCreated} baru, ${totalUpdated} diperbarui.`,
         'success'
       );
       setCsvModalOpen(false);
@@ -503,9 +515,10 @@ export default function ProductManagementTab({
       setCsvFileName('');
       await fetchProducts(searchQuery);
     } catch {
-      onToast('Koneksi bermasalah saat impor CSV.', 'error');
+      onToast('Koneksi bermasalah saat impor katalog.', 'error');
     } finally {
       setImportingCsv(false);
+      setCsvImportProgress('');
     }
   };
 
@@ -2010,7 +2023,7 @@ export default function ProductManagementTab({
         onClose={() => { if (!importingCsv) setCsvModalOpen(false); }}
         dismissible={!importingCsv}
         title="Impor Katalog Produk (Excel / CSV)"
-        subtitle="Tambah atau perbarui hingga 500 produk sekaligus berdasarkan barcode"
+        subtitle="Tambah atau perbarui hingga 2.000 produk sekaligus (mendukung kolom grosir & konsinyasi)"
         icon={<FileSpreadsheet size={18} aria-hidden="true" />}
         maxWidth="38rem"
         footer={
@@ -2032,7 +2045,7 @@ export default function ProductManagementTab({
               {importingCsv ? (
                 <>
                   <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                  <span>Mengimpor...</span>
+                  <span>{csvImportProgress || 'Mengimpor...'}</span>
                 </>
               ) : (
                 <>

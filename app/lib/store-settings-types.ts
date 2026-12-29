@@ -19,6 +19,11 @@ export interface StoreSettings {
   session_duration_hours: number;
   remember_me_enabled: boolean;
   onboarding_dismissed: boolean;
+  tax_enabled: boolean;
+  tax_label: string;
+  tax_rate_pct: number;
+  tax_inclusive: boolean;
+  store_npwp: string;
   updated_at?: string;
 }
 
@@ -40,6 +45,15 @@ export const MAX_QRIS_IMAGE_DATA_LENGTH = 350_000;
 const SAFE_IMAGE_DATA_URL_REGEX = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
 import { hasMatchingImageMagicBytes, type AllowedImageSubtype } from '@/lib/pos/validate-proof-image';
+import {
+  DEFAULT_TAX_LABEL,
+  DEFAULT_TAX_RATE_PCT,
+  MAX_STORE_NPWP_LENGTH,
+  MAX_TAX_LABEL_LENGTH,
+  MAX_TAX_RATE_PCT,
+  MIN_TAX_RATE_PCT,
+  normalizeTaxRatePct,
+} from '@/lib/pos/tax';
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   store_name: 'Toko Saya',
@@ -58,6 +72,11 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   session_duration_hours: DEFAULT_STORE_SESSION_HOURS,
   remember_me_enabled: true,
   onboarding_dismissed: false,
+  tax_enabled: false,
+  tax_label: DEFAULT_TAX_LABEL,
+  tax_rate_pct: DEFAULT_TAX_RATE_PCT,
+  tax_inclusive: true,
+  store_npwp: '',
 };
 
 export const STORE_SETTINGS_LIMITS = {
@@ -67,6 +86,8 @@ export const STORE_SETTINGS_LIMITS = {
   store_phone: 40,
   qris_nmid: 64,
   receipt_footer: 200,
+  tax_label: MAX_TAX_LABEL_LENGTH,
+  store_npwp: MAX_STORE_NPWP_LENGTH,
 } as const;
 
 export type StoreSettingsPatch = Partial<Omit<StoreSettings, 'updated_at'>>;
@@ -224,6 +245,41 @@ export function sanitizeStoreSettingsPatch(raw: unknown): StoreSettingsValidatio
     patch.onboarding_dismissed = input.onboarding_dismissed;
   }
 
+  if ('tax_enabled' in input) {
+    if (typeof input.tax_enabled !== 'boolean') {
+      return { valid: false, patch: {}, error: 'Format tax_enabled harus boolean.' };
+    }
+    patch.tax_enabled = input.tax_enabled;
+  }
+
+  if ('tax_label' in input) {
+    const cleaned = cleanText(input.tax_label, STORE_SETTINGS_LIMITS.tax_label);
+    patch.tax_label = cleaned || DEFAULT_TAX_LABEL;
+  }
+
+  if ('tax_rate_pct' in input) {
+    const parsedRate = Number(input.tax_rate_pct);
+    if (!Number.isFinite(parsedRate) || parsedRate < MIN_TAX_RATE_PCT || parsedRate > MAX_TAX_RATE_PCT) {
+      return {
+        valid: false,
+        patch: {},
+        error: `Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`,
+      };
+    }
+    patch.tax_rate_pct = normalizeTaxRatePct(parsedRate);
+  }
+
+  if ('tax_inclusive' in input) {
+    if (typeof input.tax_inclusive !== 'boolean') {
+      return { valid: false, patch: {}, error: 'Format tax_inclusive harus boolean.' };
+    }
+    patch.tax_inclusive = input.tax_inclusive;
+  }
+
+  if ('store_npwp' in input) {
+    patch.store_npwp = cleanText(input.store_npwp, STORE_SETTINGS_LIMITS.store_npwp);
+  }
+
   if (Object.keys(patch).length === 0) {
     return { valid: false, patch: {}, error: 'Tidak ada perubahan yang dikirim.' };
   }
@@ -283,6 +339,17 @@ export function normalizeStoreSettings(row: Partial<StoreSettings> | null | unde
     session_duration_hours: sessionDurationHours,
     remember_me_enabled: row.remember_me_enabled !== false,
     onboarding_dismissed: Boolean(row.onboarding_dismissed),
+    tax_enabled: Boolean(row.tax_enabled),
+    tax_label:
+      typeof row.tax_label === 'string' && row.tax_label.trim()
+        ? row.tax_label.trim().slice(0, STORE_SETTINGS_LIMITS.tax_label)
+        : DEFAULT_TAX_LABEL,
+    tax_rate_pct:
+      row.tax_rate_pct !== undefined && row.tax_rate_pct !== null && Number.isFinite(Number(row.tax_rate_pct))
+        ? normalizeTaxRatePct(row.tax_rate_pct)
+        : DEFAULT_TAX_RATE_PCT,
+    tax_inclusive: row.tax_inclusive !== false,
+    store_npwp: typeof row.store_npwp === 'string' ? row.store_npwp.trim().slice(0, STORE_SETTINGS_LIMITS.store_npwp) : '',
     updated_at: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   };
 }

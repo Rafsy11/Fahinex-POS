@@ -9,6 +9,11 @@ export interface CsvProductRow {
   sell_price: number;
   stock_qty: number;
   reorder_threshold: number;
+  wholesale_min_qty?: number | null;
+  wholesale_price?: number | null;
+  is_consignment?: boolean;
+  consignment_supplier_name?: string;
+  consignment_cost_share?: number | null;
 }
 
 export interface CsvParseError {
@@ -21,13 +26,21 @@ export interface CsvParseResult {
   errors: CsvParseError[];
 }
 
-export const MAX_CSV_IMPORT_ROWS = 500;
+export const MAX_CSV_IMPORT_ROWS = 2000;
 
 export const PRODUCTS_CSV_TEMPLATE = [
-  'barcode,name,category,unit,cost_price,sell_price,stock_qty,reorder_threshold',
-  '899000100001,Kopi Hitam Sachet,Minuman,pcs,1200,2000,50,10',
-  '899000100002,Air Mineral 600ml,Minuman,botol,2200,3500,48,12',
+  'barcode,name,category,unit,cost_price,sell_price,stock_qty,reorder_threshold,wholesale_min_qty,wholesale_price,is_consignment,consignment_supplier_name,consignment_cost_share',
+  '899000100001,Kopi Hitam Sachet,Minuman,pcs,1200,2000,50,10,10,1800,Tidak,,',
+  '899000100002,Air Mineral 600ml,Minuman,botol,2200,3500,48,12,,,Tidak,,',
 ].join('\n');
+
+function parseBoolFlag(raw: string): boolean | undefined {
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return undefined;
+  if (['true', '1', 'ya', 'yes', 'y'].includes(norm)) return true;
+  if (['false', '0', 'tidak', 'no', 'n'].includes(norm)) return false;
+  return undefined;
+}
 
 function splitCsvLine(line: string, delimiter: string): string[] {
   const result: string[] = [];
@@ -89,6 +102,11 @@ export function parseProductsCsv(text: string): CsvParseResult {
     sell_price: headers.findIndex(h => ['sell_price', 'harga', 'harga_jual', 'hargajual'].includes(h)),
     stock_qty: headers.findIndex(h => ['stock_qty', 'stok', 'stock'].includes(h)),
     reorder_threshold: headers.findIndex(h => ['reorder_threshold', 'min_stok', 'batas_stok'].includes(h)),
+    wholesale_min_qty: headers.findIndex(h => ['wholesale_min_qty', 'min_grosir', 'qty_grosir', 'grosir_min'].includes(h)),
+    wholesale_price: headers.findIndex(h => ['wholesale_price', 'harga_grosir', 'grosir_harga', 'grosir'].includes(h)),
+    is_consignment: headers.findIndex(h => ['is_consignment', 'konsinyasi', 'titipan'].includes(h)),
+    consignment_supplier_name: headers.findIndex(h => ['consignment_supplier_name', 'pemasok_konsinyasi', 'supplier_konsinyasi', 'supplier', 'pemasok'].includes(h)),
+    consignment_cost_share: headers.findIndex(h => ['consignment_cost_share', 'bagi_hasil_pemasok', 'harga_setor', 'modal_konsinyasi'].includes(h)),
   };
 
   if (idx.barcode === -1 || idx.name === -1 || idx.sell_price === -1) {
@@ -121,6 +139,17 @@ export function parseProductsCsv(text: string): CsvParseResult {
     const stockQty = stockRaw ? Number(stockRaw.replace(/[^0-9.-]/g, '')) : 0;
     const reorderRaw = idx.reorder_threshold >= 0 ? cols[idx.reorder_threshold] : '5';
     const reorderThreshold = reorderRaw ? Number(reorderRaw.replace(/[^0-9.-]/g, '')) : 5;
+    const wMinRaw = idx.wholesale_min_qty >= 0 ? (cols[idx.wholesale_min_qty] || '').trim() : '';
+    const wPriceRaw = idx.wholesale_price >= 0 ? (cols[idx.wholesale_price] || '').trim() : '';
+    const wholesaleMinQty = wMinRaw ? Number(wMinRaw.replace(/[^0-9.-]/g, '')) : NaN;
+    const wholesalePrice = wPriceRaw ? Number(wPriceRaw.replace(/[^0-9.-]/g, '')) : NaN;
+    const consignmentFlag = idx.is_consignment >= 0 ? parseBoolFlag(cols[idx.is_consignment] || '') : undefined;
+    const supplierName =
+      idx.consignment_supplier_name >= 0
+        ? (cols[idx.consignment_supplier_name] || '').trim().slice(0, 120)
+        : undefined;
+    const costShareRaw = idx.consignment_cost_share >= 0 ? (cols[idx.consignment_cost_share] || '').trim() : '';
+    const costShare = costShareRaw ? Number(costShareRaw.replace(/[^0-9.-]/g, '')) : NaN;
 
     if (!barcode) {
       errors.push({ line: lineNum, reason: 'Barcode kosong.' });
@@ -152,6 +181,15 @@ export function parseProductsCsv(text: string): CsvParseResult {
       sell_price: Math.round(sellPrice),
       stock_qty: Math.round(stockQty),
       reorder_threshold: Number.isFinite(reorderThreshold) && reorderThreshold >= 0 ? Math.round(reorderThreshold) : 5,
+      ...(Number.isFinite(wholesaleMinQty) && wholesaleMinQty >= 2 && Number.isFinite(wholesalePrice) && wholesalePrice > 0
+        ? {
+            wholesale_min_qty: Math.round(wholesaleMinQty),
+            wholesale_price: Math.round(wholesalePrice),
+          }
+        : {}),
+      ...(consignmentFlag !== undefined ? { is_consignment: consignmentFlag } : {}),
+      ...(supplierName ? { consignment_supplier_name: supplierName } : {}),
+      ...(Number.isFinite(costShare) && costShare >= 0 ? { consignment_cost_share: Math.round(costShare) } : {}),
     });
   }
 

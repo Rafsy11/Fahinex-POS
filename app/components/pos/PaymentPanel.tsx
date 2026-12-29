@@ -7,6 +7,7 @@ import { Banknote, QrCode, MonitorSmartphone, Coins, Landmark, X, Tag } from 'lu
 import ModalDialog from '@/components/ui/ModalDialog';
 import LoyaltyCustomerPicker from '@/components/pos/LoyaltyCustomerPicker';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
+import { formatTaxRateLabel, type OrderTaxResult } from '@/lib/pos/tax';
 import type { LoyaltyCustomerRecord, LoyaltyProgramConfig } from '@/lib/loyalty/whatsapp-receipt';
 
 export type PaymentMethod = 'CASH' | 'QRIS' | 'TRANSFER' | 'SPLIT';
@@ -26,6 +27,7 @@ type PaymentPanelProps = {
   redeemLoyaltyReward?: boolean;
   onRedeemLoyaltyRewardChange?: (redeem: boolean) => void;
   loyaltyRewardDiscount?: number;
+  taxSummary?: OrderTaxResult;
   onToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
   isMobileDrawer?: boolean;
   onCloseMobileDrawer?: () => void;
@@ -63,6 +65,7 @@ export default function PaymentPanel({
   redeemLoyaltyReward = false,
   onRedeemLoyaltyRewardChange,
   loyaltyRewardDiscount = 0,
+  taxSummary,
   onToast,
   isMobileDrawer,
   onCloseMobileDrawer,
@@ -298,6 +301,17 @@ export default function PaymentPanel({
             <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
               <span className="text-success font-medium">Reward stempel</span>
               <span className="font-mono font-semibold text-success">- Rp {loyaltyRewardDiscount.toLocaleString('id-ID')}</span>
+            </div>
+          )}
+          {taxSummary?.taxEnabled && taxSummary.taxAmount > 0 && (
+            <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
+              <span className="text-on-surface-variant font-medium">
+                {taxSummary.taxLabel} {formatTaxRateLabel(taxSummary.taxRatePct)}
+                {taxSummary.taxInclusive ? ' (Termasuk)' : ''}
+              </span>
+              <span className="font-mono font-semibold text-on-surface tabular-nums">
+                {taxSummary.taxInclusive ? '' : '+ '}Rp {taxSummary.taxAmount.toLocaleString('id-ID')}
+              </span>
             </div>
           )}
           <div className="pt-0.5 flex justify-between items-center">

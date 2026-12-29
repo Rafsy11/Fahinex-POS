@@ -32,7 +32,7 @@ echo "🛑 Menghentikan server POS secara aman..."
 $COMPOSE_CMD down --remove-orphans --timeout 10
 
 if [ $? -eq 0 ]; then
-    echo "✅ POS Warung Rafilah berhasil dimatikan secara bersih."
+    echo "✅ Fahinex POS berhasil dimatikan secara bersih."
     echo "Data database telah tersimpan aman. Anda dapat mematikan PC Kasir."
 else
     echo "❌ Terjadi masalah saat menghentikan server. Coba jalankan:"

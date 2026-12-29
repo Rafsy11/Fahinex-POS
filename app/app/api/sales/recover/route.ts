@@ -59,6 +59,15 @@ export async function GET(req: NextRequest) {
             split_qris_amount: Number(sale.split_qris_amount),
             change: Number(sale.change_given),
             timestamp: sale.created_at,
+            ...(Number(sale.tax_amount || 0) > 0
+              ? {
+                  tax_label: String(sale.tax_label || 'PPN'),
+                  tax_rate_pct: Number(sale.tax_rate_pct || 0),
+                  tax_inclusive: sale.tax_inclusive !== false,
+                  tax_base_amount: Number(sale.tax_base_amount || 0),
+                  tax_amount: Number(sale.tax_amount || 0),
+                }
+              : {}),
           },
         },
       };

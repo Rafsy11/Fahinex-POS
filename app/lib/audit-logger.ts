@@ -15,6 +15,7 @@ export type AuditAction =
   | "sale_void"
   | "cash_movement_create"
   | "stock_adjust"
+  | "stock_opname_commit"
   | "float_adjust"
   | "transaction_create"
   | "transaction_manual_confirm"

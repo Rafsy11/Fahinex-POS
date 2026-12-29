@@ -40,7 +40,7 @@ export interface ExportWorkbookMeta {
 }
 
 const EXPIRING_SOON_DAYS = 7;
-const TEMPLATE_ENTRY_ROWS = 500;
+const TEMPLATE_ENTRY_ROWS = 2000;
 const TEMPLATE_UNIT_DROPDOWN = '"pcs,botol,bungkus,sachet,dus,pack,kg,gram,liter,box,kaleng"';
 
 const CATALOG_COLUMNS: readonly ColumnSpec[] = [
@@ -380,6 +380,11 @@ const TEMPLATE_COLUMNS: readonly ColumnSpec[] = [
   { header: 'Harga Jual *', minWidth: 17, maxWidth: 22, align: 'right', numFmt: EXCEL_NUM_FMT.INT },
   { header: 'Stok Awal', minWidth: 14, maxWidth: 18, align: 'right', numFmt: EXCEL_NUM_FMT.INT },
   { header: 'Batas Min. Stok', minWidth: 18, maxWidth: 22, align: 'right', numFmt: EXCEL_NUM_FMT.INT },
+  { header: 'Min. Grosir', minWidth: 14, maxWidth: 18, align: 'right', numFmt: EXCEL_NUM_FMT.INT, secondary: true },
+  { header: 'Harga Grosir', minWidth: 16, maxWidth: 22, align: 'right', numFmt: EXCEL_NUM_FMT.INT, secondary: true },
+  { header: 'Konsinyasi', minWidth: 14, maxWidth: 16, align: 'center', secondary: true },
+  { header: 'Pemasok Konsinyasi', minWidth: 22, maxWidth: 30, align: 'left', secondary: true },
+  { header: 'Bagi Hasil Pemasok', minWidth: 18, maxWidth: 22, align: 'right', numFmt: EXCEL_NUM_FMT.INT, secondary: true },
 ];
 
 const GUIDE_COLUMNS: readonly ColumnSpec[] = [
@@ -406,13 +411,13 @@ export function buildProductsTemplateWorkbook(storeName = 'Fahinex POS'): ExcelJ
   const headerRow = renderSheetBanner(ws, {
     title: `Template Impor Produk — ${storeName}`,
     subtitle:
-      'Kolom bertanda (*) wajib diisi. Kolom Barcode diformat Teks (@) agar angka 13 digit tidak rusak. Maksimal 500 produk per unggahan.',
+      'Kolom bertanda (*) wajib diisi. Kolom Barcode diformat Teks (@) agar angka 13 digit tidak rusak. Maksimal 2.000 produk per unggahan.',
     colCount: TEMPLATE_COLUMNS.length,
   });
 
   const sampleRows: Array<Array<string | number>> = [
-    ['899000100001', 'Kopi Hitam Sachet', 'Minuman', 'pcs', 1200, 2000, 50, 10],
-    ['899000100002', 'Air Mineral 600ml', 'Minuman', 'botol', 2200, 3500, 48, 12],
+    ['899000100001', 'Kopi Hitam Sachet', 'Minuman', 'pcs', 1200, 2000, 50, 10, 10, 1800, 'Tidak', '', ''],
+    ['899000100002', 'Air Mineral 600ml', 'Minuman', 'botol', 2200, 3500, 48, 12, '', '', 'Tidak', '', ''],
   ];
 
   const firstEntryRow = headerRow + 1;
@@ -513,6 +518,11 @@ export function buildProductsTemplateWorkbook(storeName = 'Fahinex POS'): ExcelJ
     ['Harga Jual *', 'Wajib', 'Angka (> 0)', '2000', 'Harga jual ke pelanggan per satuan (tanpa Rp/titik). Harus lebih besar dari 0.'],
     ['Stok Awal', 'Opsional', 'Angka (>= 0)', '50', 'Jumlah stok saat ini. Selisih stok akan tercatat otomatis di riwayat mutasi.'],
     ['Batas Min. Stok', 'Opsional', 'Angka (>= 0)', '10', 'Ambang batas peringatan stok menipis. Kosong = otomatis diisi 5.'],
+    ['Min. Grosir', 'Opsional', 'Angka (>= 2)', '10', 'Jumlah minimum beli agar harga grosir berlaku otomatis di kasir.'],
+    ['Harga Grosir', 'Opsional', 'Angka (> 0)', '1800', 'Harga satuan grosir jika diisi bersamaan dengan Min. Grosir.'],
+    ['Konsinyasi', 'Opsional', 'Ya / Tidak', 'Tidak', 'Isi "Ya" bila produk merupakan barang titipan supplier.'],
+    ['Pemasok Konsinyasi', 'Opsional', 'Teks', 'Bu Sari Kue', 'Nama supplier untuk laporan setoran konsinyasi.'],
+    ['Bagi Hasil Pemasok', 'Opsional', 'Angka (>= 0)', '1500', 'Nominal setor ke pemasok per unit terjual.'],
   ];
 
   const guideFirstRow = guideHeaderRow + 1;
@@ -594,6 +604,11 @@ function findHeaderColumnIndices(row: ExcelJS.Row) {
     sell_price: findCol(['sellprice', 'sell_price', 'harga', 'hargajual', 'harga_jual']),
     stock_qty: findCol(['stockqty', 'stock_qty', 'stok', 'stock', 'stokawal']),
     reorder_threshold: findCol(['reorderthreshold', 'reorder_threshold', 'minstok', 'min_stok', 'batasstok', 'batasminstok']),
+    wholesale_min_qty: findCol(['wholesaleminqty', 'wholesale_min_qty', 'mingrosir', 'min_grosir', 'qtygrosir']),
+    wholesale_price: findCol(['wholesaleprice', 'wholesale_price', 'hargagrosir', 'harga_grosir']),
+    is_consignment: findCol(['isconsignment', 'is_consignment', 'konsinyasi', 'titipan']),
+    consignment_supplier_name: findCol(['consignmentsuppliername', 'consignment_supplier_name', 'pemasokkonsinyasi', 'supplierkonsinyasi', 'supplier', 'pemasok']),
+    consignment_cost_share: findCol(['consignmentcostshare', 'consignment_cost_share', 'bagihasilpemasok', 'hargasetor', 'modalkonsinyasi']),
   };
 }
 
@@ -630,6 +645,11 @@ export async function parseProductsXlsxBuffer(
     sell_price: -1,
     stock_qty: -1,
     reorder_threshold: -1,
+    wholesale_min_qty: -1,
+    wholesale_price: -1,
+    is_consignment: -1,
+    consignment_supplier_name: -1,
+    consignment_cost_share: -1,
   };
 
   const scanLimit = Math.min(ws.rowCount, 10);
@@ -703,6 +723,24 @@ export async function parseProductsXlsxBuffer(
     const costPrice = parseNumeric(idx.cost_price, 0);
     const stockQty = parseNumeric(idx.stock_qty, 0);
     const reorderThreshold = parseNumeric(idx.reorder_threshold, 5);
+    const wholesaleMinQty = idx.wholesale_min_qty > 0 ? parseNumeric(idx.wholesale_min_qty, Number.NaN) : Number.NaN;
+    const wholesalePrice = idx.wholesale_price > 0 ? parseNumeric(idx.wholesale_price, Number.NaN) : Number.NaN;
+    const consRaw =
+      idx.is_consignment > 0
+        ? extractExcelCellText(row.getCell(idx.is_consignment).value).trim().toLowerCase()
+        : '';
+    const isConsignment =
+      ['true', '1', 'ya', 'yes', 'y'].includes(consRaw)
+        ? true
+        : ['false', '0', 'tidak', 'no', 'n'].includes(consRaw)
+          ? false
+          : undefined;
+    const supplierName =
+      idx.consignment_supplier_name > 0
+        ? extractExcelCellText(row.getCell(idx.consignment_supplier_name).value).replace(/^'/, '').trim().slice(0, 120)
+        : undefined;
+    const costShare =
+      idx.consignment_cost_share > 0 ? parseNumeric(idx.consignment_cost_share, Number.NaN) : Number.NaN;
 
     if (!barcode) {
       errors.push({ line: r, reason: 'Barcode kosong.' });
@@ -737,6 +775,15 @@ export async function parseProductsXlsxBuffer(
         Number.isFinite(reorderThreshold) && reorderThreshold >= 0
           ? Math.round(reorderThreshold)
           : 5,
+      ...(Number.isFinite(wholesaleMinQty) && wholesaleMinQty >= 2 && Number.isFinite(wholesalePrice) && wholesalePrice > 0
+        ? {
+            wholesale_min_qty: Math.round(wholesaleMinQty),
+            wholesale_price: Math.round(wholesalePrice),
+          }
+        : {}),
+      ...(isConsignment !== undefined ? { is_consignment: isConsignment } : {}),
+      ...(supplierName ? { consignment_supplier_name: supplierName } : {}),
+      ...(Number.isFinite(costShare) && costShare >= 0 ? { consignment_cost_share: Math.round(costShare) } : {}),
     });
   }
 

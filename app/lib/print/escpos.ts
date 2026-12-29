@@ -59,6 +59,7 @@ export function generateEscPosCommands(
   const storeName = stripControlBytes(store?.store_name?.trim() || DEFAULT_STORE_SETTINGS.store_name).toUpperCase();
   const storeAddr = stripControlBytes(store?.store_address?.trim() || '');
   const storePhone = stripControlBytes(store?.store_phone?.trim() || '');
+  const storeNpwp = stripControlBytes(store?.store_npwp?.trim() || '', 40);
   const receiptFooter = stripControlBytes(store?.receipt_footer?.trim() || DEFAULT_STORE_SETTINGS.receipt_footer, 200);
   const method = data.payment_method.toUpperCase();
 
@@ -79,6 +80,7 @@ export function generateEscPosCommands(
   text += `${ESC}E\x00`;
   if (storeAddr) text += `${storeAddr}\n`;
   if (storePhone) text += `Telp: ${storePhone}\n`;
+  if (storeNpwp) text += `NPWP: ${storeNpwp}\n`;
   text += '-'.repeat(width) + '\n';
 
   const ts = new Date(data.timestamp);
@@ -111,9 +113,20 @@ export function generateEscPosCommands(
   text += padLine('TOTAL', formatRp(data.total), width) + '\n';
   text += `${ESC}E\x00`;
 
+  const hasTax = typeof data.tax_amount === 'number' && data.tax_amount > 0;
+  const taxAmt = hasTax ? data.tax_amount! : 0;
+  const taxBaseVal = typeof data.tax_base_amount === 'number' ? data.tax_base_amount : data.total - taxAmt;
+  const taxLabelClean = stripControlBytes(data.tax_label || 'PPN', 16);
+  const taxRateText =
+    typeof data.tax_rate_pct === 'number' && data.tax_rate_pct > 0
+      ? ` ${Number.isInteger(data.tax_rate_pct) ? data.tax_rate_pct : data.tax_rate_pct.toLocaleString('id-ID')}%`
+      : '';
+
   if ((data.discount && data.discount > 0) || (data.loyalty_reward_discount && data.loyalty_reward_discount > 0)) {
     const subTotalVal =
-      data.total + (data.discount || 0) + (data.loyalty_reward_discount || 0);
+      (data.tax_inclusive === false && hasTax ? data.total - taxAmt : data.total) +
+      (data.discount || 0) +
+      (data.loyalty_reward_discount || 0);
     text += padLine('Subtotal', formatRp(subTotalVal), width) + '\n';
     if (data.discount && data.discount > 0) {
       text += padLine('Diskon', `-${formatRp(data.discount)}`, width) + '\n';
@@ -121,6 +134,11 @@ export function generateEscPosCommands(
     if (data.loyalty_reward_discount && data.loyalty_reward_discount > 0) {
       text += padLine('Reward Member', `-${formatRp(data.loyalty_reward_discount)}`, width) + '\n';
     }
+  }
+  if (hasTax) {
+    text += padLine('DPP', formatRp(taxBaseVal), width) + '\n';
+    const taxTag = data.tax_inclusive === false ? `${taxLabelClean}${taxRateText}` : `${taxLabelClean}${taxRateText} (Incl)`;
+    text += padLine(taxTag, formatRp(taxAmt), width) + '\n';
   }
 
   if (data.customer_name) {

@@ -14,6 +14,7 @@ import {
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { getStoreSettings } from '@/lib/store-settings';
+import { calculateOrderTax } from '@/lib/pos/tax';
 import { jakartaDate } from '@/lib/date';
 import { apiError, parseIntQueryParam, parseIsoDateParam, wibDateRangeBounds } from '@/lib/api/response';
 import {
@@ -223,23 +224,21 @@ export async function POST(request: NextRequest) {
       return apiError('validation_error', 'Diskon tidak boleh lebih besar dari subtotal.', 400);
     }
 
-    // Enforce optional payment methods against outlet settings on the server
-    if (normalizedMethod === 'SPLIT' || normalizedMethod === 'TRANSFER') {
-      const outletSettings = await getStoreSettings(tenantContext);
-      if (normalizedMethod === 'SPLIT' && !outletSettings.split_payment_enabled) {
-        return apiError(
-          'feature_disabled',
-          'Pembayaran gabungan sedang dinonaktifkan di pengaturan toko.',
-          403
-        );
-      }
-      if (normalizedMethod === 'TRANSFER' && !outletSettings.transfer_payment_enabled) {
-        return apiError(
-          'feature_disabled',
-          'Pembayaran transfer / EDC sedang dinonaktifkan di pengaturan toko.',
-          403
-        );
-      }
+    // Load outlet settings once to enforce optional payment methods and tax rules consistently
+    const outletSettings = await getStoreSettings(tenantContext);
+    if (normalizedMethod === 'SPLIT' && !outletSettings.split_payment_enabled) {
+      return apiError(
+        'feature_disabled',
+        'Pembayaran gabungan sedang dinonaktifkan di pengaturan toko.',
+        403
+      );
+    }
+    if (normalizedMethod === 'TRANSFER' && !outletSettings.transfer_payment_enabled) {
+      return apiError(
+        'feature_disabled',
+        'Pembayaran transfer / EDC sedang dinonaktifkan di pengaturan toko.',
+        403
+      );
     }
 
     const client = await db.connect();
@@ -592,7 +591,21 @@ export async function POST(request: NextRequest) {
         throw new Error('Pilih member terlebih dahulu untuk menukar stempel.');
       }
 
-      const payable = Math.round((total_amount - discount - loyaltyRewardDiscount) * 100) / 100;
+      const netBeforeTax = Math.max(
+        0,
+        Math.round((total_amount - discount - loyaltyRewardDiscount) * 100) / 100
+      );
+      if (total_amount - discount - loyaltyRewardDiscount < -0.005) {
+        throw new Error('Diskon melebihi total.');
+      }
+      const taxCalc = calculateOrderTax({
+        netAfterDiscount: netBeforeTax,
+        taxEnabled: outletSettings.tax_enabled,
+        taxLabel: outletSettings.tax_label,
+        taxRatePct: outletSettings.tax_rate_pct,
+        taxInclusive: outletSettings.tax_inclusive,
+      });
+      const payable = taxCalc.grandTotal;
       if (payable < 0) throw new Error('Diskon melebihi total.');
       if ((normalizedMethod === 'CASH' || normalizedMethod === 'QRIS') && payment_received < payable) {
         throw new Error('Pembayaran kurang dari tagihan.');
@@ -648,8 +661,8 @@ export async function POST(request: NextRequest) {
 
       const saleResult = await client.query(
         `INSERT INTO warung.sales
-         (transaction_code, cashier_id, subtotal, discount, total_amount, payment_method, payment_received, change_given, status, split_cash_amount, split_qris_amount, session_id, checkout_key, request_hash, customer_id, loyalty_stamps_earned, loyalty_stamps_redeemed, loyalty_reward_discount)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id`,
+         (transaction_code, cashier_id, subtotal, discount, total_amount, payment_method, payment_received, change_given, status, split_cash_amount, split_qris_amount, session_id, checkout_key, request_hash, customer_id, loyalty_stamps_earned, loyalty_stamps_redeemed, loyalty_reward_discount, tax_label, tax_rate_pct, tax_inclusive, tax_base_amount, tax_amount)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id`,
         [
           transaction_code,
           cashier_id,
@@ -669,6 +682,11 @@ export async function POST(request: NextRequest) {
           loyaltyStampsEarned,
           loyaltyStampsRedeemed,
           loyaltyRewardDiscount,
+          taxCalc.taxLabel,
+          taxCalc.taxRatePct,
+          taxCalc.taxInclusive,
+          taxCalc.taxBaseAmount,
+          taxCalc.taxAmount,
         ]
       );
       const saleId = saleResult.rows[0].id as string;
@@ -942,6 +960,15 @@ export async function POST(request: NextRequest) {
           split_qris_amount: dbSplitQris,
           change: expectedChange,
           timestamp: new Date().toISOString(),
+          ...(taxCalc.taxAmount > 0
+            ? {
+                tax_label: taxCalc.taxLabel,
+                tax_rate_pct: taxCalc.taxRatePct,
+                tax_inclusive: taxCalc.taxInclusive,
+                tax_base_amount: taxCalc.taxBaseAmount,
+                tax_amount: taxCalc.taxAmount,
+              }
+            : {}),
           ...(loyaltyCustomer
             ? {
                 customer_id: loyaltyCustomer.id,

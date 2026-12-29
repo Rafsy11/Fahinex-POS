@@ -243,7 +243,7 @@
 
   function applyConfigToForm(cfg) {
     loadedConfig = Object.assign({}, cfg || {});
-    el.serverUrl.value = cfg.server_url || 'http://localhost:3000';
+    el.serverUrl.value = (cfg && cfg.server_url && String(cfg.server_url).trim()) || 'http://localhost:3000';
     var mode = cfg.low_spec_mode || 'auto';
     var radio = el.form.querySelector('input[name="low_spec_mode"][value="' + mode + '"]');
     if (radio) radio.checked = true;

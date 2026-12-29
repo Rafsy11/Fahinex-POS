@@ -88,6 +88,7 @@ export interface DailyReportPayload {
     gross_revenue: number;
     total_cogs: number;
     gross_margin: number;
+    tax_collected?: number;
     shrinkage_loss: number;
     operating_expenses?: number;
     consignment_cost: number;
@@ -105,6 +106,7 @@ export interface FinancialReportPayload {
   total_cogs: number;
   gross_margin: number;
   total_discounts: number;
+  tax_collected?: number;
   total_transactions: number;
   shrinkage_loss: number;
   unknown_shrinkage_cost_count: number;
@@ -666,6 +668,15 @@ export function buildDailyReportWorkbook(
     { kind: 'item', label: '5. Biaya Operasional (OPEX)', amount: -dailyOpex, pctOfRevenue: -pctOf(dailyOpex), note: 'Listrik, sewa, gaji, kemasan & biaya umum harian' },
     { kind: 'total', label: 'LABA BERSIH HARIAN TERCATAT', amount: payload.netProfit.net_profit, pctOfRevenue: pctOf(payload.netProfit.net_profit), note: 'Sudah termasuk HPP, penyusutan, dan OPEX tercatat' },
     { kind: 'section', label: 'B. Informasi Arus Kas Konsinyasi' },
+    ...((payload.netProfit.tax_collected || 0) > 0
+      ? [{
+          kind: 'item' as const,
+          label: 'Pajak Terkumpul (PPN / PB1)',
+          amount: payload.netProfit.tax_collected || 0,
+          pctOfRevenue: null,
+          note: 'Kewajiban setor pajak; tidak masuk laba bersih',
+        }]
+      : []),
     { kind: 'item', label: 'Setoran Konsinyasi Dibayar Hari Ini', amount: payload.netProfit.consignment_cost, pctOfRevenue: null, note: 'Informasi arus kas; HPP konsinyasi sudah masuk baris HPP di atas' },
   ]);
 
@@ -888,6 +899,15 @@ export function buildFinancialReportWorkbook(
       note: 'Sudah memperhitungkan HPP, penyusutan stok, dan OPEX tercatat',
     },
     { kind: 'section', label: 'B. Neraca Persediaan & Informasi Arus Kas' },
+    ...((data.tax_collected || 0) > 0
+      ? [{
+          kind: 'item' as const,
+          label: 'Pajak Terkumpul (PPN / PB1)',
+          amount: data.tax_collected || 0,
+          pctOfRevenue: null,
+          note: 'Titipan pajak untuk disetor; dipisahkan dari laba bersih',
+        }]
+      : []),
     {
       kind: 'item',
       label: 'Estimasi Nilai Persediaan Stok Aktif (Basis HPP)',

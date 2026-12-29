@@ -43,6 +43,11 @@ export interface WarungReceiptData {
   loyalty_stamps_redeemed?: number;
   loyalty_stamp_balance?: number;
   loyalty_stamps_target?: number;
+  tax_label?: string;
+  tax_rate_pct?: number;
+  tax_inclusive?: boolean;
+  tax_base_amount?: number;
+  tax_amount?: number;
 }
 
 export type ReceiptData = WarungReceiptData;
@@ -76,6 +81,7 @@ export function buildPrintableReceiptHtml(
   const storeName = escapeHtml(store?.store_name?.trim() || DEFAULT_STORE_SETTINGS.store_name);
   const storeAddr = store?.store_address?.trim() ? escapeHtml(store.store_address.trim()) : '';
   const storePhone = store?.store_phone?.trim() ? escapeHtml(store.store_phone.trim()) : '';
+  const storeNpwp = store?.store_npwp?.trim() ? escapeHtml(store.store_npwp.trim()) : '';
   const footer = escapeHtml(store?.receipt_footer?.trim() || DEFAULT_STORE_SETTINGS.receipt_footer);
   const paperWidth: ReceiptPaperWidth = store?.receipt_paper_width === 80 ? 80 : 58;
   const bodyWidthMm = paperWidth === 80 ? 74 : 54;
@@ -101,12 +107,28 @@ export function buildPrintableReceiptHtml(
       .join('');
 
     const totalDiscount = (data.discount || 0) + (data.loyalty_reward_discount || 0);
+    const hasTax = typeof data.tax_amount === 'number' && data.tax_amount > 0;
+    const taxLabel = escapeHtml(data.tax_label || 'PPN');
+    const taxRateText =
+      typeof data.tax_rate_pct === 'number' && data.tax_rate_pct > 0
+        ? ` ${Number.isInteger(data.tax_rate_pct) ? data.tax_rate_pct : data.tax_rate_pct.toLocaleString('id-ID')}%`
+        : '';
+    const taxBaseVal =
+      typeof data.tax_base_amount === 'number' ? data.tax_base_amount : data.total - (data.tax_amount || 0);
+    const subtotalBeforeAdjust =
+      data.tax_inclusive === false && hasTax
+        ? data.total - (data.tax_amount || 0) + totalDiscount
+        : data.total + totalDiscount;
     const discountHtml =
       totalDiscount > 0
-        ? `<div class="row"><span>Subtotal</span><span>${fmtRp(data.total + totalDiscount)}</span></div>
+        ? `<div class="row"><span>Subtotal</span><span>${fmtRp(subtotalBeforeAdjust)}</span></div>
            ${data.discount && data.discount > 0 ? `<div class="row"><span>Diskon</span><span>-${fmtRp(data.discount)}</span></div>` : ''}
            ${data.loyalty_reward_discount && data.loyalty_reward_discount > 0 ? `<div class="row"><span>Reward Stempel</span><span>-${fmtRp(data.loyalty_reward_discount)}</span></div>` : ''}`
         : '';
+    const taxHtml = hasTax
+      ? `<div class="row"><span>DPP</span><span>${fmtRp(taxBaseVal)}</span></div>
+         <div class="row"><span>${taxLabel}${taxRateText}${data.tax_inclusive === false ? '' : ' (Termasuk)'}</span><span>${fmtRp(data.tax_amount || 0)}</span></div>`
+      : '';
 
     const method = data.payment_method.toUpperCase();
     let paymentHtml = '';
@@ -159,6 +181,7 @@ export function buildPrintableReceiptHtml(
       <div class="items">${itemsHtml}</div>
       <hr />
       ${discountHtml}
+      ${taxHtml}
       <div class="row total"><span>TOTAL</span><span>${fmtRp(data.total)}</span></div>
       <hr />
       ${paymentHtml}
@@ -205,6 +228,7 @@ export function buildPrintableReceiptHtml(
     <div class="store-name">${storeName}</div>
     ${storeAddr ? `<div class="sub">${storeAddr}</div>` : ''}
     ${storePhone ? `<div class="sub">Telp: ${storePhone}</div>` : ''}
+    ${storeNpwp ? `<div class="sub">NPWP: ${storeNpwp}</div>` : ''}
   </div>
   <hr />
   ${bodyRows}

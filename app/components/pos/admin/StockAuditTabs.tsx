@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Scale, History, X, AlertCircle, Loader2, ArrowRight, RefreshCw, Search, ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react';
+import { Scale, History, X, AlertCircle, Loader2, ArrowRight, RefreshCw, Search, ChevronLeft, ChevronRight, Image as ImageIcon, ClipboardCheck } from 'lucide-react';
 import type { Product } from '../AdminWorkspace';
 import type { ShrinkageSummary } from '@/types/api';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import ModalDialog from '@/components/ui/ModalDialog';
+import BulkStockOpnamePanel from './BulkStockOpnamePanel';
 
 const SEARCH_DEBOUNCE_MS = 300;
 const MIN_SEARCH_CHARS = 2;
@@ -71,6 +72,7 @@ interface StockAdjustTabProps {
  * @example <StockAdjustTab onToast={showToast} onStockAdjusted={fetchProducts} />
  */
 export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps) {
+  const [subMode, setSubMode] = useState<'single' | 'opname'>('single');
   const [adjustSearch, setAdjustSearch] = useState('');
   const [adjustSuggestions, setAdjustSuggestions] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -208,7 +210,53 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
   };
 
   return (
-    <div id="stock-adjust-workspace" className="flex-1 min-w-0 overflow-y-auto h-full w-full">
+    <div id="stock-adjust-workspace" className="flex-1 min-w-0 overflow-y-auto h-full w-full flex flex-col gap-3.5">
+      <div
+        role="tablist"
+        aria-label="Mode penyesuaian stok"
+        className="inline-flex self-start bg-surface-container-high border border-outline-variant rounded-lg p-0.5 text-xs shrink-0"
+      >
+        <button
+          id="btn-stock-mode-single"
+          type="button"
+          role="tab"
+          aria-selected={subMode === 'single'}
+          onClick={() => setSubMode('single')}
+          className={`px-3 py-1.5 rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+            subMode === 'single'
+              ? 'bg-surface-container-lowest text-on-surface font-semibold border border-outline-variant'
+              : 'text-on-surface-variant hover:text-on-surface font-medium border border-transparent'
+          }`}
+        >
+          <Scale size={13} aria-hidden="true" />
+          <span>Penyesuaian Satuan</span>
+        </button>
+        <button
+          id="btn-stock-mode-opname"
+          type="button"
+          role="tab"
+          aria-selected={subMode === 'opname'}
+          onClick={() => setSubMode('opname')}
+          className={`px-3 py-1.5 rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+            subMode === 'opname'
+              ? 'bg-surface-container-lowest text-on-surface font-semibold border border-outline-variant'
+              : 'text-on-surface-variant hover:text-on-surface font-medium border border-transparent'
+          }`}
+        >
+          <ClipboardCheck size={13} aria-hidden="true" />
+          <span>Stock Opname Massal</span>
+        </button>
+      </div>
+
+      {subMode === 'opname' ? (
+        <BulkStockOpnamePanel
+          onToast={onToast}
+          onCommitted={() => {
+            onStockAdjusted?.();
+            void fetchRecentAdjustments();
+          }}
+        />
+      ) : (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* LEFT COLUMN (7/12): Adjustment Form */}
         <div className="xl:col-span-7 bg-surface-container rounded-xl border border-outline-variant p-5">
@@ -552,6 +600,7 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

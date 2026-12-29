@@ -43,6 +43,11 @@ export async function GET(
            COALESCE(s.loyalty_reward_discount, 0)::float AS loyalty_reward_discount,
            COALESCE(s.loyalty_stamps_earned, 0)::int AS loyalty_stamps_earned,
            COALESCE(s.loyalty_stamps_redeemed, 0)::int AS loyalty_stamps_redeemed,
+           COALESCE(s.tax_label, '') AS tax_label,
+           COALESCE(s.tax_rate_pct, 0)::float AS tax_rate_pct,
+           COALESCE(s.tax_inclusive, true) AS tax_inclusive,
+           COALESCE(s.tax_base_amount, 0)::float AS tax_base_amount,
+           COALESCE(s.tax_amount, 0)::float AS tax_amount,
            s.customer_id,
            c.name AS customer_name,
            c.phone AS customer_phone,
@@ -121,6 +126,15 @@ export async function GET(
         split_qris_amount: s.split_qris_amount || undefined,
         change: s.change_given,
         timestamp: s.created_at,
+        ...(Number(s.tax_amount || 0) > 0
+          ? {
+              tax_label: String(s.tax_label || 'PPN'),
+              tax_rate_pct: Number(s.tax_rate_pct || 0),
+              tax_inclusive: s.tax_inclusive !== false,
+              tax_base_amount: Number(s.tax_base_amount || 0),
+              tax_amount: Number(s.tax_amount || 0),
+            }
+          : {}),
         ...(s.customer_id
           ? {
               customer_id: s.customer_id,

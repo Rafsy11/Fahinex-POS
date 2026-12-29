@@ -89,6 +89,10 @@
       (store && store.store_phone && String(store.store_phone).trim()) || '',
       40
     );
+    var storeNpwp = stripControlBytes(
+      (store && store.store_npwp && String(store.store_npwp).trim()) || '',
+      40
+    );
     var footer = stripControlBytes(
       (store && store.receipt_footer && String(store.receipt_footer).trim()) ||
         'Terima kasih telah berbelanja!',
@@ -108,6 +112,7 @@
     text += ESC + 'E\x00';
     if (storeAddr) text += storeAddr + '\n';
     if (storePhone) text += 'Telp: ' + storePhone + '\n';
+    if (storeNpwp) text += 'NPWP: ' + storeNpwp + '\n';
     text += '-'.repeat(width) + '\n';
 
     if (!receipt || receipt.offline_pending !== false) {
@@ -150,6 +155,19 @@
 
     if (receipt && Number(receipt.discount) > 0) {
       text += padLine('Hemat', formatRp(receipt.discount), width) + '\n';
+    }
+    if (receipt && Number(receipt.tax_amount) > 0) {
+      var taxAmt = Number(receipt.tax_amount);
+      var taxBase =
+        typeof receipt.tax_base_amount === 'number'
+          ? receipt.tax_base_amount
+          : Number(receipt.total || 0) - taxAmt;
+      var taxLabel = stripControlBytes(receipt.tax_label || 'PPN', 16);
+      var taxRate = Number(receipt.tax_rate_pct || 0);
+      var rateTxt = taxRate > 0 ? ' ' + taxRate + '%' : '';
+      var taxTag = receipt.tax_inclusive === false ? taxLabel + rateTxt : taxLabel + rateTxt + ' (Incl)';
+      text += padLine('DPP', formatRp(taxBase), width) + '\n';
+      text += padLine(taxTag, formatRp(taxAmt), width) + '\n';
     }
 
     text += padLine('Bayar (Tunai)', formatRp((receipt && receipt.payment_received) || 0), width) + '\n';

@@ -60,8 +60,19 @@ pub enum BarcodeCaptureMode {
     RawHid,
 }
 
-fn default_server_url() -> String {
+/// Resolves the default POS server URL from an optional compile-time URL string,
+/// validating it strictly and falling back to [`DEFAULT_SERVER_URL`] when unset or invalid.
+pub fn resolve_default_server_url_with(build_url: Option<&str>) -> String {
+    if let Some(raw) = build_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(normalized) = validate_and_normalize_server_url(raw) {
+            return normalized;
+        }
+    }
     DEFAULT_SERVER_URL.to_string()
+}
+
+fn default_server_url() -> String {
+    resolve_default_server_url_with(option_env!("FAHINEX_DEFAULT_SERVER_URL"))
 }
 
 fn default_printer_tcp_port() -> u16 {
@@ -648,5 +659,20 @@ mod tests {
         assert_eq!(partial.printer_tcp_port, DEFAULT_PRINTER_TCP_PORT);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_compile_time_default_server_url_safely() {
+        assert_eq!(
+            resolve_default_server_url_with(Some(" https://pos.fahinex.com/ ")),
+            "https://pos.fahinex.com"
+        );
+        assert_eq!(resolve_default_server_url_with(None), DEFAULT_SERVER_URL);
+        assert_eq!(resolve_default_server_url_with(Some("   ")), DEFAULT_SERVER_URL);
+        // Rejects insecure remote HTTP at compile-time fallback
+        assert_eq!(
+            resolve_default_server_url_with(Some("http://pos.fahinex.com")),
+            DEFAULT_SERVER_URL
+        );
     }
 }

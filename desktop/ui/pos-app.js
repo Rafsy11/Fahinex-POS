@@ -163,6 +163,9 @@
     btnClearCart: document.getElementById('btn-clear-cart'),
     summaryDiscountRow: document.getElementById('summary-discount-row'),
     summaryDiscountDisplay: document.getElementById('summary-discount-display'),
+    summaryTaxRow: document.getElementById('summary-tax-row'),
+    summaryTaxLabel: document.getElementById('summary-tax-label'),
+    summaryTaxDisplay: document.getElementById('summary-tax-display'),
     discountSummaryLabel: document.getElementById('discount-summary-label'),
     discountSummaryVal: document.getElementById('discount-summary-val'),
     discountDetails: document.getElementById('pos-discount-details'),
@@ -742,6 +745,51 @@
     return Math.round(total * 100) / 100;
   }
 
+  function calculateOfflineTax(netAfterDiscount) {
+    var safeNet = Math.max(0, Math.round((Number(netAfterDiscount) || 0) * 100) / 100);
+    var settings = state.storeSettings || {};
+    var enabled = Boolean(settings.tax_enabled);
+    var rawRate = Number(settings.tax_rate_pct || 0);
+    var ratePct = Number.isFinite(rawRate) ? Math.min(50, Math.max(0, rawRate)) : 0;
+    ratePct = Math.round(ratePct * 100) / 100;
+    var inclusive = settings.tax_inclusive !== false;
+    var label = String(settings.tax_label || 'PPN').trim().slice(0, 24) || 'PPN';
+    if (!enabled || ratePct <= 0 || safeNet <= 0) {
+      return {
+        taxEnabled: false,
+        taxLabel: '',
+        taxRatePct: 0,
+        taxInclusive: inclusive,
+        taxBaseAmount: safeNet,
+        taxAmount: 0,
+        grandTotal: safeNet,
+      };
+    }
+    if (inclusive) {
+      var baseAmt = Math.round(safeNet / (1 + ratePct / 100));
+      var incTaxAmt = Math.max(0, Math.round((safeNet - baseAmt) * 100) / 100);
+      return {
+        taxEnabled: true,
+        taxLabel: label,
+        taxRatePct: ratePct,
+        taxInclusive: true,
+        taxBaseAmount: baseAmt,
+        taxAmount: incTaxAmt,
+        grandTotal: safeNet,
+      };
+    }
+    var excTaxAmt = Math.round((safeNet * ratePct) / 100);
+    return {
+      taxEnabled: true,
+      taxLabel: label,
+      taxRatePct: ratePct,
+      taxInclusive: false,
+      taxBaseAmount: safeNet,
+      taxAmount: excTaxAmt,
+      grandTotal: Math.round((safeNet + excTaxAmt) * 100) / 100,
+    };
+  }
+
   function getInCartQtyById() {
     var map = {};
     for (var i = 0; i < state.cart.length; i += 1) {
@@ -855,7 +903,8 @@
   function handleHoldCurrentCart() {
     if (state.cart.length === 0) return;
     var subtotal = getCartSubtotal();
-    var total = Math.max(0, Math.round((subtotal - state.discount) * 100) / 100);
+    var holdTax = calculateOfflineTax(Math.max(0, subtotal - state.discount));
+    var total = holdTax.grandTotal;
     var nextNum = state.heldCarts.length + 1;
     var nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     state.heldCarts.push({
@@ -1703,7 +1752,9 @@
       state.discount = requestedDiscount;
     }
 
-    var finalTotal = Math.max(0, Math.round((subtotal - state.discount) * 100) / 100);
+    var netBeforeTax = Math.max(0, Math.round((subtotal - state.discount) * 100) / 100);
+    var taxCalc = calculateOfflineTax(netBeforeTax);
+    var finalTotal = taxCalc.grandTotal;
     var received = parseMoneyInput(el.inputCashReceived.value);
     var change = received - finalTotal;
 
@@ -1712,6 +1763,21 @@
     }
     if (el.summaryDiscountDisplay) {
       el.summaryDiscountDisplay.textContent = '- ' + formatRp(state.discount);
+    }
+    if (el.summaryTaxRow) {
+      el.summaryTaxRow.classList.toggle('hidden', !(taxCalc.taxEnabled && taxCalc.taxAmount > 0));
+    }
+    if (el.summaryTaxLabel && taxCalc.taxEnabled && taxCalc.taxAmount > 0) {
+      el.summaryTaxLabel.textContent =
+        taxCalc.taxLabel +
+        ' ' +
+        taxCalc.taxRatePct +
+        '%' +
+        (taxCalc.taxInclusive ? ' (Termasuk)' : '');
+    }
+    if (el.summaryTaxDisplay && taxCalc.taxEnabled && taxCalc.taxAmount > 0) {
+      el.summaryTaxDisplay.textContent =
+        (taxCalc.taxInclusive ? '' : '+ ') + formatRp(taxCalc.taxAmount);
     }
     if (el.discountSummaryLabel) {
       el.discountSummaryLabel.textContent =
@@ -2186,7 +2252,8 @@
 
     var subtotal = getCartSubtotal();
     var discount = Math.min(state.discount, computeMaxAllowedDiscount(subtotal));
-    var finalTotal = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
+    var taxCalc = calculateOfflineTax(Math.max(0, Math.round((subtotal - discount) * 100) / 100));
+    var finalTotal = taxCalc.grandTotal;
     var received = parseMoneyInput(el.inputCashReceived.value);
     if (received < finalTotal) {
       showToast('Uang tunai diterima kurang dari total tagihan.', 'error');
@@ -2261,6 +2328,11 @@
         }),
         total: finalTotal,
         discount: discount,
+        tax_label: taxCalc.taxAmount > 0 ? taxCalc.taxLabel : '',
+        tax_rate_pct: taxCalc.taxAmount > 0 ? taxCalc.taxRatePct : 0,
+        tax_inclusive: taxCalc.taxInclusive,
+        tax_base_amount: taxCalc.taxAmount > 0 ? taxCalc.taxBaseAmount : finalTotal,
+        tax_amount: taxCalc.taxAmount,
         payment_received: received,
         change: changeGiven,
         timestamp: new Date().toISOString(),
@@ -3502,7 +3574,7 @@
     if (el.btnFooterAlta) {
       el.btnFooterAlta.addEventListener('click', function () {
         var subtotal = getCartSubtotal();
-        var exactTotal = Math.max(0, Math.round((subtotal - state.discount) * 100) / 100);
+        var exactTotal = calculateOfflineTax(Math.max(0, Math.round((subtotal - state.discount) * 100) / 100)).grandTotal;
         el.inputCashReceived.value = formatMoneyInput(exactTotal);
         renderSummary();
         el.inputCashReceived.focus();
@@ -3556,7 +3628,7 @@
       } else if (e.altKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
         var subtotal = getCartSubtotal();
-        var exactTotal = Math.max(0, Math.round((subtotal - state.discount) * 100) / 100);
+        var exactTotal = calculateOfflineTax(Math.max(0, Math.round((subtotal - state.discount) * 100) / 100)).grandTotal;
         el.inputCashReceived.value = formatMoneyInput(exactTotal);
         renderSummary();
       } else if (e.altKey && (e.key === 'n' || e.key === 'N')) {

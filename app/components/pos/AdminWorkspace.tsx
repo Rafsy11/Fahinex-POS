@@ -23,6 +23,7 @@ import {
   Award,
   Receipt,
   LayoutGrid,
+  ShieldCheck,
 } from 'lucide-react';
 import type { PricingTier } from '@/types/api';
 import { extractApiError } from '@/lib/api/client';
@@ -101,6 +102,10 @@ const OperationalExpensesTab = dynamic(() => import('./admin/OperationalExpenses
   ssr: false,
   loading: () => <TabLoader label="Memuat buku pengeluaran OPEX..." />,
 });
+const AuditTrailTab = dynamic(() => import('./admin/AuditTrailTab'), {
+  ssr: false,
+  loading: () => <TabLoader label="Memuat log audit..." />,
+});
 
 export interface Product {
   id: string;
@@ -147,10 +152,11 @@ type AdminTab =
   | 'expenses'
   | 'loyalty'
   | 'history'
+  | 'audit'
   | 'staff'
   | 'settings';
 
-const OWNER_ONLY_TABS: ReadonlySet<AdminTab> = new Set(['accounting', 'staff', 'settings']);
+const OWNER_ONLY_TABS: ReadonlySet<AdminTab> = new Set(['accounting', 'staff', 'audit', 'settings']);
 
 interface AdminWorkspaceProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -509,7 +515,10 @@ export default function AdminWorkspace({
       : []),
     { id: 'sessions', label: 'Rekonsiliasi Shift', icon: <Wallet size={16} /> },
     ...(isOwner
-      ? [{ id: 'staff' as const, label: 'Karyawan & Akses', icon: <UserCog size={16} />, buttonId: 'btn-admin-tab-staff' }]
+      ? [
+          { id: 'staff' as const, label: 'Karyawan & Akses', icon: <UserCog size={16} />, buttonId: 'btn-admin-tab-staff' },
+          { id: 'audit' as const, label: 'Log Audit', icon: <ShieldCheck size={16} />, buttonId: 'btn-admin-tab-audit' },
+        ]
       : []),
   ];
   const secondaryGroupLabel = isOwner ? 'Keuangan & Tim' : 'Operasional & Shift';
@@ -715,6 +724,8 @@ export default function AdminWorkspace({
         )}
 
         {activeTab === 'staff' && isOwner && <StaffManagementTab onToast={onToast} />}
+
+        {activeTab === 'audit' && isOwner && <AuditTrailTab onToast={onToast} />}
 
         {activeTab === 'products' && (
           <ProductManagementTab

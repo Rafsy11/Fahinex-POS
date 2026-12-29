@@ -258,14 +258,29 @@ export function buildWhatsAppReceiptText(
 
   lines.push('------------------------');
   const totalDiscount = (receipt.discount || 0) + (receipt.loyalty_reward_discount || 0);
+  const hasTax = typeof receipt.tax_amount === 'number' && receipt.tax_amount > 0;
+  const taxAmt = hasTax ? receipt.tax_amount! : 0;
+  const taxBaseVal = typeof receipt.tax_base_amount === 'number' ? receipt.tax_base_amount : receipt.total - taxAmt;
   if (totalDiscount > 0) {
-    lines.push(`Subtotal: ${fmtIdr(receipt.total + totalDiscount)}`);
+    const subtotalVal =
+      (receipt.tax_inclusive === false && hasTax ? receipt.total - taxAmt : receipt.total) + totalDiscount;
+    lines.push(`Subtotal: ${fmtIdr(subtotalVal)}`);
     if (receipt.discount && receipt.discount > 0) {
       lines.push(`Diskon: -${fmtIdr(receipt.discount)}`);
     }
     if (receipt.loyalty_reward_discount && receipt.loyalty_reward_discount > 0) {
       lines.push(`Reward Stempel: -${fmtIdr(receipt.loyalty_reward_discount)}`);
     }
+  }
+  if (hasTax) {
+    const rateText =
+      typeof receipt.tax_rate_pct === 'number' && receipt.tax_rate_pct > 0
+        ? ` ${Number.isInteger(receipt.tax_rate_pct) ? receipt.tax_rate_pct : receipt.tax_rate_pct.toLocaleString('id-ID')}%`
+        : '';
+    lines.push(`DPP: ${fmtIdr(taxBaseVal)}`);
+    lines.push(
+      `${(receipt.tax_label || 'PPN').trim()}${rateText}${receipt.tax_inclusive === false ? '' : ' (Termasuk)'}: ${fmtIdr(taxAmt)}`
+    );
   }
   lines.push(`*TOTAL: ${fmtIdr(receipt.total)}*`);
   lines.push(`Bayar (${formatPaymentLabel(receipt.payment_method)}): ${fmtIdr(receipt.payment_received || receipt.total)}`);

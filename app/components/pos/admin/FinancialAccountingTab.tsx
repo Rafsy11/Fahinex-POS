@@ -20,6 +20,7 @@ interface FinancialData {
   total_cogs: number;
   gross_margin: number;
   total_discounts: number;
+  tax_collected?: number;
   total_transactions: number;
   shrinkage_loss: number;
   shrinkage_details: Array<{
@@ -417,6 +418,16 @@ export default function FinancialAccountingTab() {
                 </div>
 
                 {/* Separated Non-Additive Cashflow Memo */}
+                {(data.tax_collected || 0) > 0 && (
+                  <div className="mt-3 pt-3 border-t border-outline-variant/50 flex justify-between items-center gap-4 text-xs">
+                    <span className="text-on-surface-variant">
+                      Pajak terkumpul (PPN / PB1) <span className="text-on-surface-variant/75">(titipan setor, tidak masuk laba bersih)</span>
+                    </span>
+                    <span className="font-mono font-medium text-on-surface tabular-nums shrink-0">
+                      {formatRp(data.tax_collected || 0)}
+                    </span>
+                  </div>
+                )}
                 <div className="mt-3 pt-3 border-t border-outline-variant/50 flex justify-between items-center gap-4 text-xs">
                   <span className="text-on-surface-variant">
                     Setoran konsinyasi <span className="text-on-surface-variant/75">(informasi arus kas, sudah tercakup di HPP)</span>

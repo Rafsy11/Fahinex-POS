@@ -121,8 +121,14 @@ export async function GET(req: NextRequest) {
         [startIso, endIso]
       );
 
-      const discountRes = await client.query<{ total_discounts: number }>(
-        `SELECT COALESCE(SUM(discount + COALESCE(loyalty_reward_discount, 0)), 0)::float AS total_discounts
+      const discountRes = await client.query<{
+        total_discounts: number;
+        tax_collected: number;
+        inclusive_tax_collected: number;
+      }>(
+        `SELECT COALESCE(SUM(discount + COALESCE(loyalty_reward_discount, 0)), 0)::float AS total_discounts,
+                COALESCE(SUM(COALESCE(tax_amount, 0)), 0)::float AS tax_collected,
+                COALESCE(SUM(CASE WHEN COALESCE(tax_inclusive, true) THEN COALESCE(tax_amount, 0) ELSE 0 END), 0)::float AS inclusive_tax_collected
          FROM warung.sales
          WHERE status = 'completed'
            AND created_at >= $1::timestamptz
@@ -182,8 +188,10 @@ export async function GET(req: NextRequest) {
       const storeName = metaRes.rows[0]?.outlet_name || 'Toko Saya';
       const sumRow = summaryRes.rows[0];
       const totalDiscounts = Number(discountRes.rows[0]?.total_discounts || 0);
-      const grossRevenue = Math.max(0, Number(marginRes.rows[0]?.gross_revenue || 0) - totalDiscounts);
-      const grossMargin = Number(marginRes.rows[0]?.gross_margin || 0) - totalDiscounts;
+      const taxCollected = Number(discountRes.rows[0]?.tax_collected || 0);
+      const inclusiveTaxCollected = Number(discountRes.rows[0]?.inclusive_tax_collected || 0);
+      const grossRevenue = Math.max(0, Number(marginRes.rows[0]?.gross_revenue || 0) - totalDiscounts - inclusiveTaxCollected);
+      const grossMargin = Number(marginRes.rows[0]?.gross_margin || 0) - totalDiscounts - inclusiveTaxCollected;
       const totalCogs = Number(marginRes.rows[0]?.total_cogs || 0);
       const shrinkageLoss = Number(shrinkRes.rows[0]?.shrinkage_loss || 0);
       const operatingExpenses = Number(opexRes.rows[0]?.operating_expenses || 0);
@@ -207,6 +215,7 @@ export async function GET(req: NextRequest) {
             gross_revenue: grossRevenue,
             total_cogs: totalCogs,
             gross_margin: grossMargin,
+            tax_collected: taxCollected,
             shrinkage_loss: shrinkageLoss,
             operating_expenses: operatingExpenses,
             consignment_cost: consignmentCost,

@@ -28,7 +28,17 @@ import {
   Award,
   LayoutGrid,
   List,
+  ReceiptText,
 } from 'lucide-react';
+import {
+  DEFAULT_TAX_LABEL,
+  DEFAULT_TAX_RATE_PCT,
+  MAX_STORE_NPWP_LENGTH,
+  MAX_TAX_LABEL_LENGTH,
+  MAX_TAX_RATE_PCT,
+  MIN_TAX_RATE_PCT,
+  TAX_RATE_PRESETS,
+} from '@/lib/pos/tax';
 import {
   DEFAULT_LOYALTY_PROGRAM,
   LOYALTY_SETTINGS_EVENT,
@@ -272,6 +282,11 @@ export default function StoreSettingsTab({
   const [transferPaymentEnabled, setTransferPaymentEnabled] = useState(settings.transfer_payment_enabled);
   const [sessionDurationHours, setSessionDurationHours] = useState<number>(settings.session_duration_hours);
   const [rememberMeEnabled, setRememberMeEnabled] = useState<boolean>(settings.remember_me_enabled);
+  const [taxEnabled, setTaxEnabled] = useState<boolean>(settings.tax_enabled);
+  const [taxLabel, setTaxLabel] = useState<string>(settings.tax_label || DEFAULT_TAX_LABEL);
+  const [taxRatePct, setTaxRatePct] = useState<string>(String(settings.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT));
+  const [taxInclusive, setTaxInclusive] = useState<boolean>(settings.tax_inclusive !== false);
+  const [storeNpwp, setStoreNpwp] = useState<string>(settings.store_npwp || '');
   const [loyaltySaved, setLoyaltySaved] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [loyaltyLoaded, setLoyaltyLoaded] = useState(false);
@@ -518,6 +533,11 @@ export default function StoreSettingsTab({
     setTransferPaymentEnabled(settings.transfer_payment_enabled);
     setSessionDurationHours(settings.session_duration_hours);
     setRememberMeEnabled(settings.remember_me_enabled);
+    setTaxEnabled(settings.tax_enabled);
+    setTaxLabel(settings.tax_label || DEFAULT_TAX_LABEL);
+    setTaxRatePct(String(settings.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT));
+    setTaxInclusive(settings.tax_inclusive !== false);
+    setStoreNpwp(settings.store_npwp || '');
   }, [settings]);
 
   useDeferredEffect(() => {
@@ -902,6 +922,15 @@ export default function StoreSettingsTab({
 
     setSaving(true);
     try {
+      const parsedTaxRate = Number(taxRatePct.replace(',', '.'));
+      if (
+        taxEnabled &&
+        (!Number.isFinite(parsedTaxRate) || parsedTaxRate < MIN_TAX_RATE_PCT || parsedTaxRate > MAX_TAX_RATE_PCT)
+      ) {
+        setFormError(`Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`);
+        return;
+      }
+
       const result = await updateSettings({
         store_name: storeName.trim(),
         store_subtitle: storeSubtitle.trim(),
@@ -918,6 +947,11 @@ export default function StoreSettingsTab({
         transfer_payment_enabled: transferPaymentEnabled,
         session_duration_hours: sessionDurationHours,
         remember_me_enabled: rememberMeEnabled,
+        tax_enabled: taxEnabled,
+        tax_label: taxLabel.trim() || DEFAULT_TAX_LABEL,
+        tax_rate_pct: Number.isFinite(parsedTaxRate) ? parsedTaxRate : settings.tax_rate_pct,
+        tax_inclusive: taxInclusive,
+        store_npwp: storeNpwp.trim(),
       });
 
       if (!result.ok) {
@@ -979,6 +1013,11 @@ export default function StoreSettingsTab({
     transferPaymentEnabled !== settings.transfer_payment_enabled ||
     sessionDurationHours !== settings.session_duration_hours ||
     rememberMeEnabled !== settings.remember_me_enabled ||
+    taxEnabled !== settings.tax_enabled ||
+    (taxLabel.trim() || DEFAULT_TAX_LABEL) !== (settings.tax_label || DEFAULT_TAX_LABEL) ||
+    Number(taxRatePct.replace(',', '.')) !== Number(settings.tax_rate_pct) ||
+    taxInclusive !== (settings.tax_inclusive !== false) ||
+    storeNpwp.trim() !== (settings.store_npwp || '') ||
     isLoyaltyDirty;
 
   return (
@@ -1353,6 +1392,183 @@ export default function StoreSettingsTab({
                 className="fahinex-switch shrink-0"
               />
             </label>
+          </fieldset>
+
+          {/* Optional Tax (PPN / PB1 / Non-PKP) Fieldset */}
+          <fieldset className="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+            <legend className="px-2 text-xs font-semibold text-on-surface flex items-center gap-1.5">
+              <ReceiptText size={14} className="text-on-surface-variant" aria-hidden="true" />
+              Pajak transaksi (PPN / PB1 — Opsional)
+            </legend>
+
+            <label
+              htmlFor="settings-tax-enabled"
+              className="flex items-center justify-between gap-4 p-3 rounded-lg bg-surface-dim border border-outline-variant cursor-pointer min-h-[44px]"
+            >
+              <span className="flex flex-col min-w-0">
+                <span className="text-xs font-semibold text-on-surface">
+                  Aktifkan pajak pada checkout &amp; struk
+                </span>
+                <span className="text-[0.6875rem] text-on-surface-variant mt-0.5">
+                  Biarkan nonaktif untuk warung atau toko Non-PKP agar tampilan kasir tetap sederhana.
+                </span>
+              </span>
+              <input
+                id="settings-tax-enabled"
+                name="tax_enabled"
+                type="checkbox"
+                role="switch"
+                aria-checked={taxEnabled}
+                checked={taxEnabled}
+                onChange={e => {
+                  setTaxEnabled(e.target.checked);
+                  setSavedNotice(false);
+                }}
+                disabled={saving}
+                className="fahinex-switch shrink-0"
+              />
+            </label>
+
+            {taxEnabled && (
+              <div className="flex flex-col gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[0.6875rem] text-on-surface-variant font-medium">Preset cepat:</span>
+                  {TAX_RATE_PRESETS.map(preset => {
+                    const active =
+                      taxLabel.trim().toUpperCase() === preset.label &&
+                      Number(taxRatePct.replace(',', '.')) === preset.rate;
+                    return (
+                      <button
+                        key={preset.hint}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setTaxLabel(preset.label);
+                          setTaxRatePct(String(preset.rate));
+                          setSavedNotice(false);
+                        }}
+                        disabled={saving}
+                        className={`px-2.5 py-1 rounded-md border text-[0.6875rem] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-primary-container text-on-primary-container border-signal-teal/40'
+                            : 'bg-surface-dim text-on-surface-variant border-outline-variant hover:text-on-surface'
+                        }`}
+                      >
+                        {preset.hint}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-tax-label" className="text-xs font-medium text-on-surface-variant">
+                      Label pajak
+                    </label>
+                    <input
+                      id="settings-tax-label"
+                      name="tax_label"
+                      type="text"
+                      maxLength={MAX_TAX_LABEL_LENGTH}
+                      value={taxLabel}
+                      onChange={e => {
+                        setTaxLabel(e.target.value);
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      placeholder="PPN"
+                      className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs text-on-surface focus:border-primary outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-tax-rate" className="text-xs font-medium text-on-surface-variant">
+                      Tarif (%)
+                    </label>
+                    <input
+                      id="settings-tax-rate"
+                      name="tax_rate_pct"
+                      type="text"
+                      inputMode="decimal"
+                      aria-describedby="settings-tax-rate-help"
+                      value={taxRatePct}
+                      onChange={e => {
+                        setTaxRatePct(e.target.value.replace(/[^0-9.,]/g, ''));
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      placeholder="11"
+                      className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                    />
+                    <span id="settings-tax-rate-help" className="text-[0.6875rem] text-on-surface-variant">
+                      Rentang {MIN_TAX_RATE_PCT}–{MAX_TAX_RATE_PCT}%.
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-store-npwp" className="text-xs font-medium text-on-surface-variant">
+                      NPWP (Opsional)
+                    </label>
+                    <input
+                      id="settings-store-npwp"
+                      name="store_npwp"
+                      type="text"
+                      maxLength={MAX_STORE_NPWP_LENGTH}
+                      value={storeNpwp}
+                      onChange={e => {
+                        setStoreNpwp(e.target.value);
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      placeholder="00.000.000.0-000.000"
+                      className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                    />
+                  </div>
+                </div>
+
+                <fieldset className="flex flex-col gap-2">
+                  <legend className="text-xs font-medium text-on-surface-variant mb-1">
+                    Cara perhitungan harga
+                  </legend>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-dim border border-outline-variant cursor-pointer">
+                    <input
+                      type="radio"
+                      name="tax_inclusive"
+                      checked={taxInclusive}
+                      onChange={() => {
+                        setTaxInclusive(true);
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      className="mt-0.5 accent-primary"
+                    />
+                    <span className="flex flex-col text-xs">
+                      <span className="font-semibold text-on-surface">Harga sudah termasuk pajak (Inklusif)</span>
+                      <span className="text-[0.6875rem] text-on-surface-variant">
+                        Total tagihan tidak berubah; DPP &amp; pajak dipisahkan otomatis di struk dan laporan.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-dim border border-outline-variant cursor-pointer">
+                    <input
+                      type="radio"
+                      name="tax_inclusive"
+                      checked={!taxInclusive}
+                      onChange={() => {
+                        setTaxInclusive(false);
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      className="mt-0.5 accent-primary"
+                    />
+                    <span className="flex flex-col text-xs">
+                      <span className="font-semibold text-on-surface">Pajak ditambahkan saat bayar (Eksklusif)</span>
+                      <span className="text-[0.6875rem] text-on-surface-variant">
+                        Umum untuk kafe &amp; restoran — pajak ditambahkan di atas subtotal setelah diskon.
+                      </span>
+                    </span>
+                  </label>
+                </fieldset>
+              </div>
+            )}
           </fieldset>
 
           {/* Optional Loyalty Stamp CRM Fieldset */}

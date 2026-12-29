@@ -51,7 +51,9 @@ export async function GET(req: NextRequest) {
           [startIso, endIso]
         );
         const discountRes = await client.query(
-          `SELECT COALESCE(SUM(discount + COALESCE(loyalty_reward_discount, 0)), 0)::float as total_discounts
+          `SELECT COALESCE(SUM(discount + COALESCE(loyalty_reward_discount, 0)), 0)::float as total_discounts,
+                  COALESCE(SUM(COALESCE(tax_amount, 0)), 0)::float as tax_collected,
+                  COALESCE(SUM(CASE WHEN COALESCE(tax_inclusive, true) THEN COALESCE(tax_amount, 0) ELSE 0 END), 0)::float as inclusive_tax_collected
            FROM warung.sales
            WHERE status = 'completed'
              AND created_at >= $1::timestamptz
@@ -120,8 +122,10 @@ export async function GET(req: NextRequest) {
       });
 
     const totalDiscounts = Number(discountRes.rows[0].total_discounts);
-    const grossMargin = Number(marginRes.rows[0].gross_margin) - totalDiscounts;
-    const grossRevenue = Math.max(0, Number(marginRes.rows[0].gross_revenue) - totalDiscounts);
+    const taxCollected = Number(discountRes.rows[0].tax_collected || 0);
+    const inclusiveTaxCollected = Number(discountRes.rows[0].inclusive_tax_collected || 0);
+    const grossMargin = Number(marginRes.rows[0].gross_margin) - totalDiscounts - inclusiveTaxCollected;
+    const grossRevenue = Math.max(0, Number(marginRes.rows[0].gross_revenue) - totalDiscounts - inclusiveTaxCollected);
     const totalCogs = Number(marginRes.rows[0].total_cogs);
     const totalTransactions = Number(marginRes.rows[0].total_transactions);
     const shrinkageLoss = Number(shrinkRes.rows[0].shrinkage_loss);
@@ -143,6 +147,7 @@ export async function GET(req: NextRequest) {
       total_cogs: totalCogs,
       gross_margin: grossMargin,
       total_discounts: totalDiscounts,
+      tax_collected: taxCollected,
       total_transactions: totalTransactions,
       shrinkage_loss: shrinkageLoss,
       shrinkage_details: shrinkageDetails,

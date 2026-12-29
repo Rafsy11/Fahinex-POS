@@ -83,21 +83,89 @@ export async function GET(req: NextRequest) {
                   cost_price_snapshot, reference_id, note, created_by, created_at
            FROM warung.stock_movements
            ORDER BY created_at DESC
-           LIMIT 5000`
+           LIMIT 10000`
         );
+        const customersRes = await client.query(
+          `SELECT id, outlet_id, name, phone, phone_normalized, stamp_balance,
+                  lifetime_stamps, total_visits, last_visit_at, is_active, created_at
+           FROM warung.customers
+           ORDER BY created_at ASC
+           LIMIT 10000`
+        );
+        const loyaltyProgramsRes = await client.query(
+          `SELECT id, enabled, program_name, stamps_target,
+                  min_spend_per_stamp, reward_discount_amount, earn_on_redemption, updated_at
+           FROM warung.loyalty_programs`
+        );
+        const expensesRes = await client.query(
+          `SELECT id, outlet_id, expense_date, category, description, amount,
+                  payment_source, session_id, created_by, created_at
+           FROM warung.operational_expenses
+           ORDER BY expense_date DESC, created_at DESC
+           LIMIT 10000`
+        );
+        const consignmentRes = await client.query(
+          `SELECT id, outlet_id, sale_item_id, product_id, supplier_name,
+                  qty_sold, cost_share, total_owed, status, paid_at, created_at
+           FROM warung.consignment_ledger
+           ORDER BY created_at DESC
+           LIMIT 10000`
+        );
+        const tiersRes = await client.query(
+          `SELECT id, outlet_id, product_id, min_qty, tier_price, name
+           FROM warung.product_pricing_tiers
+           ORDER BY product_id, min_qty ASC`
+        );
+        const conversionsRes = await client.query(
+          `SELECT id, outlet_id, source_product_id, dest_product_id, conversion_ratio, auto_convert
+           FROM warung.product_conversion_map`
+        );
+        const cashMovementsRes = await client.query(
+          `SELECT id, outlet_id, session_id, movement_type, amount, reason, created_by, created_at
+           FROM warung.cashier_cash_movements
+           ORDER BY created_at DESC
+           LIMIT 10000`
+        );
+        const opnameSessionsRes = await client.query(
+          `SELECT id, outlet_id, code, note, total_items_counted, total_variance_items,
+                  total_variance_qty, total_variance_value, created_by, created_at
+           FROM warung.stock_opname_sessions
+           ORDER BY created_at DESC
+           LIMIT 500`
+        );
+
+        const limitsApplied: Record<string, number> = {};
+        if (sessionsRes.rows.length >= 1000) limitsApplied.cashier_sessions = 1000;
+        if (salesRes.rows.length >= 5000) limitsApplied.sales = 5000;
+        if (saleItemsRes.rows.length >= 15000) limitsApplied.sale_items = 15000;
+        if (stockMovementsRes.rows.length >= 10000) limitsApplied.stock_movements = 10000;
+        if (customersRes.rows.length >= 10000) limitsApplied.customers = 10000;
+        if (expensesRes.rows.length >= 10000) limitsApplied.operational_expenses = 10000;
+        if (consignmentRes.rows.length >= 10000) limitsApplied.consignment_ledger = 10000;
+        if (cashMovementsRes.rows.length >= 10000) limitsApplied.cashier_cash_movements = 10000;
+        if (opnameSessionsRes.rows.length >= 500) limitsApplied.stock_opname_sessions = 500;
 
         return {
           exported_at: new Date().toISOString(),
-          schema_version: 'fahinex-export-v1',
+          schema_version: 'fahinex-export-v2',
+          limits_applied: limitsApplied,
           tenant: tenantRes.rows[0] ?? null,
           outlets: outletsRes.rows,
           staff: staffRes.rows,
           products: productsRes.rows,
+          product_pricing_tiers: tiersRes.rows,
+          product_conversion_map: conversionsRes.rows,
           discounts: discountsRes.rows,
+          customers: customersRes.rows,
+          loyalty_programs: loyaltyProgramsRes.rows,
           cashier_sessions: sessionsRes.rows,
+          cashier_cash_movements: cashMovementsRes.rows,
           sales: salesRes.rows,
           sale_items: saleItemsRes.rows,
+          operational_expenses: expensesRes.rows,
+          consignment_ledger: consignmentRes.rows,
           stock_movements: stockMovementsRes.rows,
+          stock_opname_sessions: opnameSessionsRes.rows,
         };
       }
     );

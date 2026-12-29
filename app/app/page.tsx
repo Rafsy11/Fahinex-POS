@@ -11,6 +11,7 @@ import CartTable from '@/components/pos/CartTable';
 import CatalogPosView from '@/components/pos/CatalogPosView';
 import PaymentPanel, { type PaymentMethod } from '@/components/pos/PaymentPanel';
 import { useGlobalHotkeys } from '@/lib/keyboard/useGlobalHotkeys';
+import { calculateOrderTax } from '@/lib/pos/tax';
 import { extractApiError } from '@/lib/api/client';
 import { printReceipt, type WarungReceiptData } from '@/lib/print/receipt';
 import {
@@ -1594,7 +1595,15 @@ export default function PosDashboard() {
           })
         : null;
       const loyaltyDiscount = loyaltyEval?.rewardDiscount ?? 0;
-      const finalTotal  = Math.max(0, netBeforeReward - loyaltyDiscount);
+      const netBeforeTax = Math.max(0, Math.round((netBeforeReward - loyaltyDiscount) * 100) / 100);
+      const taxCalc = calculateOrderTax({
+        netAfterDiscount: netBeforeTax,
+        taxEnabled: storeSettings.tax_enabled,
+        taxLabel: storeSettings.tax_label,
+        taxRatePct: storeSettings.tax_rate_pct,
+        taxInclusive: storeSettings.tax_inclusive,
+      });
+      const finalTotal  = taxCalc.grandTotal;
       const change_given = (method === 'CASH' || method === 'QRIS') ? Math.max(0, received - finalTotal) : 0;
       const serializedItems = cart.map(i => {
         const isManual = i.id.startsWith('custom-');
@@ -1774,6 +1783,15 @@ export default function PosDashboard() {
           customer_name: selectedCustomer?.name ?? null,
           customer_phone: selectedCustomer?.phone ?? null,
           loyalty_reward_discount: 0,
+          ...(taxCalc.taxAmount > 0
+            ? {
+                tax_label: taxCalc.taxLabel,
+                tax_rate_pct: taxCalc.taxRatePct,
+                tax_inclusive: taxCalc.taxInclusive,
+                tax_base_amount: taxCalc.taxBaseAmount,
+                tax_amount: taxCalc.taxAmount,
+              }
+            : {}),
         };
         lastReceiptRef.current = offlineReceipt;
         try { localStorage.setItem(receiptStorageKey, JSON.stringify(offlineReceipt)); } catch { /* ignore */ }
@@ -2119,7 +2137,25 @@ export default function PosDashboard() {
     });
   }, [selectedCustomer, loyaltyProgram, netBeforeLoyaltyReward, redeemLoyaltyReward]);
   const loyaltyRewardDiscount = loyaltyPreview?.rewardDiscount ?? 0;
-  const grandTotal = Math.max(0, netBeforeLoyaltyReward - loyaltyRewardDiscount);
+  const netBeforeTax = Math.max(0, netBeforeLoyaltyReward - loyaltyRewardDiscount);
+  const taxSummary = useMemo(
+    () =>
+      calculateOrderTax({
+        netAfterDiscount: netBeforeTax,
+        taxEnabled: storeSettings.tax_enabled,
+        taxLabel: storeSettings.tax_label,
+        taxRatePct: storeSettings.tax_rate_pct,
+        taxInclusive: storeSettings.tax_inclusive,
+      }),
+    [
+      netBeforeTax,
+      storeSettings.tax_enabled,
+      storeSettings.tax_label,
+      storeSettings.tax_rate_pct,
+      storeSettings.tax_inclusive,
+    ]
+  );
+  const grandTotal = taxSummary.grandTotal;
 
   return (
     <AppShell
@@ -2551,6 +2587,7 @@ export default function PosDashboard() {
                   redeemLoyaltyReward={redeemLoyaltyReward}
                   onRedeemLoyaltyRewardChange={setRedeemLoyaltyReward}
                   loyaltyRewardDiscount={loyaltyRewardDiscount}
+                  taxSummary={taxSummary}
                   onToast={showToast}
                   shortcutsEnabled
                 />
@@ -2578,6 +2615,7 @@ export default function PosDashboard() {
               redeemLoyaltyReward={redeemLoyaltyReward}
               onRedeemLoyaltyRewardChange={setRedeemLoyaltyReward}
               loyaltyRewardDiscount={loyaltyRewardDiscount}
+              taxSummary={taxSummary}
               onToast={showToast}
               isMobileDrawer
               onCloseMobileDrawer={() => setIsPaymentDrawerOpen(false)}

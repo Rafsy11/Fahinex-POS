@@ -18,6 +18,18 @@ function validateImportRow(raw: unknown): CsvProductRow | null {
   const sellPrice = Number(r.sell_price ?? 0);
   const stockQty = Number(r.stock_qty ?? 0);
   const reorderThreshold = Number(r.reorder_threshold ?? 5);
+  const hasConsignmentFlag = typeof r.is_consignment === 'boolean';
+  const isConsignment = hasConsignmentFlag ? (r.is_consignment as boolean) : undefined;
+  const hasSupplier = typeof r.consignment_supplier_name === 'string';
+  const supplierName = hasSupplier ? (r.consignment_supplier_name as string).trim().slice(0, 120) : undefined;
+  const costShareRaw = r.consignment_cost_share;
+  const costShare =
+    costShareRaw !== undefined && costShareRaw !== null && Number.isFinite(Number(costShareRaw)) && Number(costShareRaw) >= 0
+      ? Math.round(Number(costShareRaw))
+      : undefined;
+  const wMin = Number(r.wholesale_min_qty);
+  const wPrice = Number(r.wholesale_price);
+  const hasWholesale = Number.isFinite(wMin) && wMin >= 2 && Number.isFinite(wPrice) && wPrice > 0;
 
   if (!barcode || !name) return null;
   if (!Number.isFinite(sellPrice) || sellPrice <= 0) return null;
@@ -33,6 +45,10 @@ function validateImportRow(raw: unknown): CsvProductRow | null {
     sell_price: Math.round(sellPrice),
     stock_qty: Math.round(stockQty),
     reorder_threshold: Number.isFinite(reorderThreshold) && reorderThreshold >= 0 ? Math.round(reorderThreshold) : 5,
+    ...(hasWholesale ? { wholesale_min_qty: Math.round(wMin), wholesale_price: Math.round(wPrice) } : {}),
+    ...(isConsignment !== undefined ? { is_consignment: isConsignment } : {}),
+    ...(supplierName !== undefined ? { consignment_supplier_name: supplierName } : {}),
+    ...(costShare !== undefined ? { consignment_cost_share: costShare } : {}),
   };
 }
 
@@ -116,6 +132,7 @@ export async function POST(req: NextRequest) {
     const movements: Array<{ productId: string; qtyDelta: number; costPrice: number; note: string }> = [];
 
     // 2. Batch-update existing products
+    const wholesaleUpserts: Array<{ productId: string; minQty: number; tierPrice: number }> = [];
     if (toUpdate.length > 0) {
       await client.query(
         `UPDATE warung.products p
@@ -126,6 +143,9 @@ export async function POST(req: NextRequest) {
              sell_price = v.sell_price,
              stock_qty = v.stock_qty,
              reorder_threshold = v.reorder_threshold,
+             is_consignment = COALESCE(v.is_consignment, p.is_consignment),
+             consignment_supplier_name = COALESCE(NULLIF(v.consignment_supplier_name, ''), p.consignment_supplier_name),
+             consignment_cost_share = COALESCE(v.consignment_cost_share, p.consignment_cost_share),
              is_active = true,
              updated_at = NOW()
          FROM (
@@ -136,7 +156,10 @@ export async function POST(req: NextRequest) {
                   unnest($5::numeric[]) AS cost_price,
                   unnest($6::numeric[]) AS sell_price,
                   unnest($7::numeric[]) AS stock_qty,
-                  unnest($8::int[]) AS reorder_threshold
+                  unnest($8::int[]) AS reorder_threshold,
+                  unnest($9::boolean[]) AS is_consignment,
+                  unnest($10::text[]) AS consignment_supplier_name,
+                  unnest($11::numeric[]) AS consignment_cost_share
          ) v
          WHERE p.id = v.id`,
         [
@@ -148,6 +171,9 @@ export async function POST(req: NextRequest) {
           toUpdate.map(r => r.sell_price),
           toUpdate.map(r => r.stock_qty),
           toUpdate.map(r => r.reorder_threshold),
+          toUpdate.map(r => (typeof r.is_consignment === 'boolean' ? r.is_consignment : null)),
+          toUpdate.map(r => r.consignment_supplier_name ?? null),
+          toUpdate.map(r => (r.consignment_cost_share !== undefined && r.consignment_cost_share !== null ? r.consignment_cost_share : null)),
         ]
       );
 
@@ -161,6 +187,9 @@ export async function POST(req: NextRequest) {
             note: 'Impor CSV katalog',
           });
         }
+        if (r.wholesale_min_qty && r.wholesale_min_qty >= 2 && r.wholesale_price && r.wholesale_price > 0) {
+          wholesaleUpserts.push({ productId: r.id, minQty: r.wholesale_min_qty, tierPrice: r.wholesale_price });
+        }
       }
     }
 
@@ -168,9 +197,10 @@ export async function POST(req: NextRequest) {
     if (toInsert.length > 0) {
       const insertedRes = await client.query(
         `INSERT INTO warung.products
-         (barcode, name, category, unit, cost_price, sell_price, stock_qty, reorder_threshold, is_active)
+         (barcode, name, category, unit, cost_price, sell_price, stock_qty, reorder_threshold, is_consignment, consignment_supplier_name, consignment_cost_share, is_active)
          SELECT unnest($1::text[]), unnest($2::text[]), unnest($3::text[]), unnest($4::text[]),
-                unnest($5::numeric[]), unnest($6::numeric[]), unnest($7::numeric[]), unnest($8::int[]), true
+                unnest($5::numeric[]), unnest($6::numeric[]), unnest($7::numeric[]), unnest($8::int[]),
+                unnest($9::boolean[]), unnest($10::text[]), unnest($11::numeric[]), true
          RETURNING id, barcode`,
         [
           toInsert.map(r => r.barcode),
@@ -181,6 +211,9 @@ export async function POST(req: NextRequest) {
           toInsert.map(r => r.sell_price),
           toInsert.map(r => r.stock_qty),
           toInsert.map(r => r.reorder_threshold),
+          toInsert.map(r => Boolean(r.is_consignment)),
+          toInsert.map(r => r.consignment_supplier_name || null),
+          toInsert.map(r => (r.consignment_cost_share !== undefined && r.consignment_cost_share !== null ? r.consignment_cost_share : 0)),
         ]
       );
 
@@ -199,7 +232,29 @@ export async function POST(req: NextRequest) {
             note: 'Stok awal impor CSV',
           });
         }
+        if (newId && r.wholesale_min_qty && r.wholesale_min_qty >= 2 && r.wholesale_price && r.wholesale_price > 0) {
+          wholesaleUpserts.push({ productId: newId, minQty: r.wholesale_min_qty, tierPrice: r.wholesale_price });
+        }
       }
+    }
+
+    // 3b. Optional wholesale tier upsert (`name = 'Grosir'`)
+    if (wholesaleUpserts.length > 0) {
+      const wProductIds = wholesaleUpserts.map(w => w.productId);
+      await client.query(
+        `DELETE FROM warung.product_pricing_tiers
+         WHERE product_id = ANY($1::uuid[]) AND name = 'Grosir'`,
+        [wProductIds]
+      );
+      await client.query(
+        `INSERT INTO warung.product_pricing_tiers (product_id, min_qty, tier_price, name)
+         SELECT unnest($1::uuid[]), unnest($2::numeric[]), unnest($3::numeric[]), 'Grosir'`,
+        [
+          wProductIds,
+          wholesaleUpserts.map(w => w.minQty),
+          wholesaleUpserts.map(w => w.tierPrice),
+        ]
+      );
     }
 
     // 4. Batch-insert stock movements

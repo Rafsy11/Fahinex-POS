@@ -26,8 +26,8 @@ export async function GET(req: Request) {
 
   try {
     const selectCols = isOwner
-      ? `sale_date, transaction_count, gross_revenue, cash_revenue, qris_revenue, transfer_revenue, gross_margin`
-      : `sale_date, transaction_count, gross_revenue, cash_revenue, qris_revenue, transfer_revenue`;
+      ? `sale_date, transaction_count, gross_revenue, cash_revenue, qris_revenue, transfer_revenue, gross_margin, tax_collected`
+      : `sale_date, transaction_count, gross_revenue, cash_revenue, qris_revenue, transfer_revenue, tax_collected`;
 
     let query = `SELECT ${selectCols} FROM warung.v_daily_summary`;
     const params: unknown[] = [];
@@ -47,6 +47,7 @@ export async function GET(req: Request) {
         cash_revenue: '0.00',
         qris_revenue: '0.00',
         transfer_revenue: '0.00',
+        tax_collected: '0.00',
       };
       if (isOwner) empty.gross_margin = '0.00';
       return NextResponse.json(empty);

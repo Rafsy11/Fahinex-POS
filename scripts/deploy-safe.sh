@@ -19,7 +19,7 @@ SQL
 )"
 [[ "$OPEN_SHIFTS" == 0 ]] || { echo 'Tutup semua shift sebelum upgrade agar pembayaran lama tidak salah diatribusikan.' >&2; exit 1; }
 OLD_IMAGE="$(docker inspect -f '{{.Image}}' pos_nextjs)"
-ROLLBACK_TAG="warung-pos-rollback:$(date +%Y%m%d%H%M%S)"
+ROLLBACK_TAG="fahinex-pos-rollback:$(date +%Y%m%d%H%M%S)"
 docker tag "$OLD_IMAGE" "$ROLLBACK_TAG"
 echo "Image sebelum update: $ROLLBACK_TAG"
 bash scripts/ensure-local-tls.sh
@@ -57,5 +57,5 @@ done
 "${COMPOSE[@]}" up -d --no-deps n8n
 "${COMPOSE[@]}" up -d --no-deps --force-recreate pos_nginx_ssl
 STOPPED=false
-echo 'Update selesai. Login ulang, periksa transaksi/bon/stok, dan cetak struk uji.'
+echo 'Update selesai. Login ulang, periksa transaksi/kas shift/stok, dan cetak struk uji.'
 echo "Simpan backup $BACKUP_FILE serta image $ROLLBACK_TAG sampai verifikasi operasional selesai."

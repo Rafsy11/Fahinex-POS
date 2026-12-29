@@ -4,7 +4,7 @@ POS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$POS_ROOT/scripts/docker-context.sh"
 bash "$POS_ROOT/scripts/ensure-local-tls.sh" || exit 1
 # ============================================================
-#  scripts/linux/start-pos.sh — Script utama menjalankan POS Warung Rafilah
+#  scripts/linux/start-pos.sh — Script utama menjalankan Fahinex POS
 #  Dijalankan di: Linux Mint (PC Kasir)
 # ============================================================
 
@@ -17,7 +17,7 @@ COMPOSE_FILES="-f docker-compose.yml"
 
 BANNER="
 ╔══════════════════════════════════════════╗
-║   🛒  POS Warung Rafilah  — START        ║
+║   🛒  Fahinex POS  — START               ║
 ╚══════════════════════════════════════════╝
 "
 echo "$BANNER"
@@ -183,7 +183,7 @@ fi
 # ── 12. Selesai ───────────────────────────────────────────────
 echo ""
 echo "╔══════════════════════════════════════════════════════╗"
-echo "║  ✅  POS Warung Rafilah berhasil dijalankan!         ║"
+echo "║  ✅  Fahinex POS berhasil dijalankan!                ║"
 echo "╠══════════════════════════════════════════════════════╣"
 echo "║  🌐  POS Web App   : http://localhost:3000           ║"
 echo "║  🔄  n8n Workflow  : http://localhost:5678           ║"
