@@ -94,7 +94,7 @@ export default function ProductManagementTab({
   const [allKnownProducts, setAllKnownProducts] = useState<Product[]>(products);
   const [expiryModalOpen, setExpiryModalOpen] = useState(false);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
-  const [cameraScanTarget, setCameraScanTarget] = useState<'search' | 'form' | null>(null);
+  const [cameraScanTarget, setCameraScanTarget] = useState<'search' | null>(null);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvRows, setCsvRows] = useState<CsvProductRow[]>([]);
   const [csvErrors, setCsvErrors] = useState<CsvParseError[]>([]);
@@ -1605,7 +1605,7 @@ export default function ProductManagementTab({
                     setBarcode(cleaned);
                   }}
                   placeholder="Contoh: 89912345"
-                  className={`w-full bg-surface-dim border rounded-lg pl-3 pr-11 py-2.5 text-on-surface text-sm focus:border-signal-teal outline-none transition-colors font-mono ${
+                  className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-on-surface text-sm focus:border-signal-teal outline-none transition-colors font-mono ${
                     duplicateBarcodeProduct
                       ? 'border-error'
                       : doubledBarcodeCandidate
@@ -1615,17 +1615,6 @@ export default function ProductManagementTab({
                   required
                   disabled={saving || editingProduct !== null}
                 />
-                {!editingProduct && (
-                  <button
-                    type="button"
-                    onClick={() => setCameraScanTarget('form')}
-                    className="absolute right-1.5 p-1.5 bg-surface-container-high hover:bg-primary hover:text-on-primary text-on-surface-variant rounded-md transition-colors cursor-pointer"
-                    title="Scan Barcode Kemasan via Kamera"
-                    aria-label="Scan Barcode via Kamera"
-                  >
-                    <Camera size={16} />
-                  </button>
-                )}
               </div>
               {doubledBarcodeCandidate && (
                 <div role="status" className="mt-1 rounded-lg border border-warning/30 bg-warning-container/60 text-on-warning-container px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
@@ -2304,8 +2293,6 @@ export default function ProductManagementTab({
           if (cameraScanTarget === 'search') {
             setSearchQuery(deduped);
             void fetchProducts(deduped);
-          } else if (cameraScanTarget === 'form') {
-            setBarcode(deduped);
           }
           setCameraScanTarget(null);
         }}
