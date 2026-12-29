@@ -401,7 +401,7 @@ export default function BulkStockOpnamePanel({ onToast, onCommitted }: BulkStock
           aria-label="Tabel hitung fisik stock opname"
           className="max-h-[420px] overflow-auto @container"
         >
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="block @xl:table w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-surface-container text-on-surface-variant border-b border-outline-variant hidden @xl:table-header-group">
               <tr>
                 <th scope="col" className="py-2.5 px-3 font-semibold">Produk &amp; Barcode</th>
@@ -441,8 +441,8 @@ export default function BulkStockOpnamePanel({ onToast, onCommitted }: BulkStock
                         diff !== null && diff !== 0 ? 'bg-warning-container/15' : ''
                       }`}
                     >
-                      <td className="block @xl:table-cell @xl:py-2 @xl:px-3 min-w-0">
-                        <div className="font-semibold text-on-surface truncate" title={p.name}>
+                      <td className="block @xl:table-cell @xl:py-2 @xl:px-3 min-w-0 max-w-full">
+                        <div className="font-semibold text-on-surface break-words @xl:truncate" title={p.name}>
                           {p.name}
                         </div>
                         <div className="text-[0.6875rem] text-on-surface-variant font-mono">

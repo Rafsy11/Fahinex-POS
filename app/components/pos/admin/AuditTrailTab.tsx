@@ -412,7 +412,7 @@ export default function AuditTrailTab({ onToast }: AuditTrailTabProps) {
           aria-labelledby="audit-trail-heading"
           className="flex-1 overflow-auto @container"
         >
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="block @2xl:table w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-surface-container text-on-surface-variant border-b border-outline-variant hidden @2xl:table-header-group">
               <tr>
                 <th scope="col" className="py-2.5 px-3 font-semibold whitespace-nowrap">Waktu (WIB)</th>
