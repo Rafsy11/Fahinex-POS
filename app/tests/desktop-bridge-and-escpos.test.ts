@@ -1029,6 +1029,8 @@ test('desktop/ui/pos-app.js runs single-screen cash register, blocks logout with
           }
           if (cmd === 'get_desktop_config') {
             return {
+              server_url: 'https://pos.fahinex.com',
+              server_url_locked: true,
               scale_enabled: true,
               customer_display_mode: 'secondary_window',
               barcode_hid_mode: 'wedge',
@@ -1160,16 +1162,12 @@ test('desktop/ui/pos-app.js runs single-screen cash register, blocks logout with
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(invokeCalls.some(c => c.cmd === 'offline_sync_logout'), false);
 
-  // 2-step delete guard on outbox entry: first click arms confirmation, second click deletes
+  // Queued outbox entries must NOT expose a delete button (protects unsynced cash sales)
   const firstCard = getEl('outbox-entries-list').children[0];
   const cardActions = firstCard.children[firstCard.children.length - 1];
-  const deleteBtn = cardActions.children[cardActions.children.length - 1];
-  await deleteBtn.dispatchAsync('click');
-  assert.equal(deleteBtn.textContent, 'Yakin Hapus?');
+  const actionLabels = cardActions.children.map((btn: { textContent: string }) => btn.textContent);
+  assert.deepEqual(actionLabels, ['Cetak Ulang']);
   assert.equal(invokeCalls.some(c => c.cmd === 'outbox_delete_sale'), false);
-  await deleteBtn.dispatchAsync('click');
-  await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(invokeCalls.some(c => c.cmd === 'outbox_delete_sale'), true);
 
   // Passive online probe updates button state without forcing navigation
   healthProbeResult = { ok: true, status: 200, message: 'OK' };
