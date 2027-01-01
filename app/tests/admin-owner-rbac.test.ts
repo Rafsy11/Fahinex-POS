@@ -93,9 +93,9 @@ test('admin vs owner role validation and mode helpers', () => {
 
   assert.equal(sanitizePosMode(null, 'admin', true), 'admin');
   assert.equal(sanitizePosMode('admin', 'admin', false), 'admin');
-  assert.equal(sanitizePosMode('warung', 'admin', true), 'warung');
-  assert.equal(sanitizePosMode('agent', 'admin', true), 'warung');
-  assert.equal(sanitizePosMode(null, 'admin', false), 'warung');
+  assert.equal(sanitizePosMode('warung', 'admin', true), 'admin');
+  assert.equal(sanitizePosMode('agent', 'admin', true), 'admin');
+  assert.equal(sanitizePosMode(null, 'admin', false), 'admin');
 
   // Short password (< 8) rejected for admin
   const shortPin = validateStaffCreateInput({
@@ -563,6 +563,37 @@ test('038_admin_role migration, branch isolation, allowed ops, owner-only 403s, 
       (
         await closeAccount(
           mkReq('http://localhost/api/tenant/close-account', 'POST', { password: 'x', confirmation: 'HAPUS' }, adminAAuth)
+        )
+      ).status,
+      403
+    );
+
+    // 5b. QA-09: Admin MUST receive 403 on pure Kasir counter/shift endpoints
+    assert.equal(
+      (
+        await openShift(
+          mkReq('http://localhost/api/cashier-sessions/open', 'POST', { startingCash: 50000 }, adminAAuth)
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await checkout(
+          mkReq(
+            'http://localhost/api/sales',
+            'POST',
+            {
+              checkout_key: randomUUID(),
+              total_amount: 5000,
+              discount: 0,
+              payment_method: 'CASH',
+              payment_received: 5000,
+              change_given: 0,
+              items: [{ is_manual: true, custom_name: 'Admin Block', quantity: 1, unit_price: 5000, subtotal: 5000 }],
+            },
+            adminAAuth
+          )
         )
       ).status,
       403

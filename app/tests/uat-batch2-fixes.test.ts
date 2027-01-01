@@ -376,11 +376,12 @@ test('PGlite integration: migration 031 idempotency, consignment guard, multi-ou
     const movedBody = await moveRes.json();
     assert.equal(movedBody.staff.outlet_id, DEFAULT_OUTLET_ID);
 
-    const remainingSessions = await client.query(
-      'SELECT COUNT(*)::int AS cnt FROM core.sessions WHERE user_id = $1',
+    const migratedSessions = await client.query(
+      'SELECT outlet_id FROM core.sessions WHERE user_id = $1',
       [cashierId]
     );
-    assert.equal(Number(remainingSessions.rows[0].cnt), 0, 'Active sessions must be revoked when staff branch changes');
+    assert.equal(migratedSessions.rows.length, 1, 'Pure branch move keeps session active and migrates outlet_id in-place (QA-02)');
+    assert.equal(migratedSessions.rows[0].outlet_id, DEFAULT_OUTLET_ID);
 
     // 3. Warehouse RBAC: read-only product status WITHOUT cost columns, blocked from writes & financial reports
     const warehouseHeaders = {

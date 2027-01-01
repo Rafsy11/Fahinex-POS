@@ -63,12 +63,17 @@ test('product-input-validation detects duplicate barcodes, doubled scans, qualit
   assert.equal(qual1.digits, '');
   assert.ok(qual1.warning && qual1.warning.includes('angka'));
 
-  const qual2 = sanitizeNumericFieldInput('5rb', { kind: 'currency' });
+  const qual2 = sanitizeNumericFieldInput('5rb', { kind: 'currency', previousValue: '5' });
   assert.equal(qual2.hadQualitativeChars, true);
   assert.equal(qual2.digits, '5');
   assert.ok(qual2.warning);
 
-  const qualQty = sanitizeNumericFieldInput('10pcs', { kind: 'quantity' });
+  const qual2NoPrev = sanitizeNumericFieldInput('5rb', { kind: 'currency' });
+  assert.equal(qual2NoPrev.hadQualitativeChars, true);
+  assert.equal(qual2NoPrev.digits, '');
+  assert.ok(qual2NoPrev.warning);
+
+  const qualQty = sanitizeNumericFieldInput('10pcs', { kind: 'quantity', previousValue: '10' });
   assert.equal(qualQty.hadQualitativeChars, true);
   assert.equal(qualQty.digits, '10');
   assert.ok(qualQty.warning);
