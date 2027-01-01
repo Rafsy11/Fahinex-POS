@@ -14,6 +14,7 @@ import {
 import ModalDialog from '@/components/ui/ModalDialog';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { extractApiError } from '@/lib/api/client';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 
 const OPNAME_PRODUCTS_LIMIT = 500;
 
@@ -466,8 +467,11 @@ export default function BulkStockOpnamePanel({ onToast, onCommitted }: BulkStock
                           aria-label={`Stok fisik ${p.name}`}
                           value={raw}
                           onChange={e => {
-                            const digits = e.target.value.replace(/\D+/g, '');
-                            setPhysicalInputs(prev => ({ ...prev, [p.id]: digits }));
+                            const res = sanitizeNumericFieldInput(e.target.value, {
+                              kind: 'quantity',
+                              previousValue: raw,
+                            });
+                            setPhysicalInputs(prev => ({ ...prev, [p.id]: res.digits }));
                           }}
                           placeholder="—"
                           className="w-24 @xl:w-28 bg-surface-dim border border-outline-variant rounded-md px-2.5 py-1.5 text-right font-mono text-xs text-on-surface focus:border-primary outline-none"

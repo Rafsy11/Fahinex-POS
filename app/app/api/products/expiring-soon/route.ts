@@ -24,15 +24,25 @@ export async function GET(req: NextRequest) {
   try {
     const { rows } = await tenantQuery(
       tenantCtx,
-      `SELECT id, barcode, name, category, unit, stock_qty,
-              TO_CHAR(nearest_expiry_date, 'YYYY-MM-DD') AS nearest_expiry_date,
-              (nearest_expiry_date - (NOW() AT TIME ZONE 'Asia/Jakarta')::date)::int AS days_until_expiry
-       FROM warung.products
-       WHERE is_active = true
-         AND stock_qty > 0
-         AND nearest_expiry_date IS NOT NULL
-         AND nearest_expiry_date <= (NOW() AT TIME ZONE 'Asia/Jakarta')::date + $1::int
-       ORDER BY nearest_expiry_date ASC`,
+      `SELECT p.id,
+              b.id AS batch_id,
+              b.batch_code,
+              p.barcode,
+              p.name,
+              p.category,
+              p.unit,
+              b.qty_remaining::float AS stock_qty,
+              p.stock_qty::float AS product_stock_qty,
+              TO_CHAR(b.expiry_date, 'YYYY-MM-DD') AS nearest_expiry_date,
+              (b.expiry_date - (NOW() AT TIME ZONE 'Asia/Jakarta')::date)::int AS days_until_expiry,
+              (SELECT COUNT(*)::int FROM warung.product_batches bx WHERE bx.product_id = p.id AND bx.qty_remaining > 0) AS active_batch_count
+       FROM warung.product_batches b
+       JOIN warung.products p ON p.id = b.product_id
+       WHERE p.is_active = true
+         AND b.qty_remaining > 0
+         AND b.expiry_date IS NOT NULL
+         AND b.expiry_date <= (NOW() AT TIME ZONE 'Asia/Jakarta')::date + $1::int
+       ORDER BY b.expiry_date ASC, b.received_at ASC`,
       [days],
       { readOnly: true }
     );

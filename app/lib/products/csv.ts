@@ -171,6 +171,22 @@ export function parseProductsCsv(text: string): CsvParseResult {
       errors.push({ line: lineNum, reason: 'Stok harus angka >= 0.' });
       continue;
     }
+    if (reorderRaw && (!Number.isFinite(reorderThreshold) || reorderThreshold < 0)) {
+      errors.push({ line: lineNum, reason: 'Batas min stok tidak boleh negatif.' });
+      continue;
+    }
+    if (wMinRaw && (!Number.isFinite(wholesaleMinQty) || wholesaleMinQty < 2 || !Number.isInteger(wholesaleMinQty))) {
+      errors.push({ line: lineNum, reason: 'Minim grosir harus bilangan bulat >= 2 (tidak boleh negatif).' });
+      continue;
+    }
+    if (wPriceRaw && (!Number.isFinite(wholesalePrice) || wholesalePrice <= 0)) {
+      errors.push({ line: lineNum, reason: 'Harga grosir harus angka > 0 (tidak boleh negatif).' });
+      continue;
+    }
+    if (costShareRaw && (!Number.isFinite(costShare) || costShare < 0)) {
+      errors.push({ line: lineNum, reason: 'Setoran konsinyasi tidak boleh negatif.' });
+      continue;
+    }
 
     rows.push({
       barcode,
@@ -180,7 +196,7 @@ export function parseProductsCsv(text: string): CsvParseResult {
       cost_price: Math.round(costPrice),
       sell_price: Math.round(sellPrice),
       stock_qty: Math.round(stockQty),
-      reorder_threshold: Number.isFinite(reorderThreshold) && reorderThreshold >= 0 ? Math.round(reorderThreshold) : 5,
+      reorder_threshold: reorderRaw ? Math.round(reorderThreshold) : 5,
       ...(Number.isFinite(wholesaleMinQty) && wholesaleMinQty >= 2 && Number.isFinite(wholesalePrice) && wholesalePrice > 0
         ? {
             wholesale_min_qty: Math.round(wholesaleMinQty),

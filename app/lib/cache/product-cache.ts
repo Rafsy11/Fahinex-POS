@@ -34,6 +34,8 @@ export interface CachedProduct {
     min_qty: number | string;
     tier_price: number | string;
     name: string;
+    starts_at?: string | null;
+    expires_at?: string | null;
   }>;
   active_discount?: {
     id: string;
@@ -103,6 +105,8 @@ function toLocalProducts(items: CachedProduct[]): LocalProductInput[] {
           min_qty: Number(t.min_qty),
           tier_price: Number(t.tier_price),
           name: String(t.name || ''),
+          starts_at: t.starts_at ?? null,
+          expires_at: t.expires_at ?? null,
         }))
       : [];
 

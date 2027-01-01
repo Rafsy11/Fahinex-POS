@@ -1,5 +1,7 @@
 import { beginTransaction, withTenantRead } from '@/lib/transaction';
 import { logStockChange, productFields, validateConsignmentPricing } from '@/lib/product-write';
+import { createOrIncrementBatch } from '@/lib/products/batches';
+import { replaceProductPricingTiers, validatePricingTiersArray } from '@/lib/products/pricing-tiers';
 import { NextResponse } from 'next/server';
 import { db as pool } from '@/lib/db';
 import {
@@ -194,7 +196,23 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
-    const parsed = productFields.safeParse(body);
+    const hasPricingTiers =
+      body && typeof body === 'object' && !Array.isArray(body) && 'pricing_tiers' in body;
+    const rawTiers = hasPricingTiers ? (body as { pricing_tiers?: unknown }).pricing_tiers : undefined;
+    const productBody =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? Object.fromEntries(Object.entries(body as Record<string, unknown>).filter(([k]) => k !== 'pricing_tiers'))
+        : body;
+
+    let validatedTiers: ReturnType<typeof validatePricingTiersArray> | null = null;
+    if (hasPricingTiers && rawTiers !== undefined && rawTiers !== null) {
+      validatedTiers = validatePricingTiersArray(rawTiers);
+      if (!validatedTiers.ok) {
+        return apiError('validation_error', validatedTiers.error, 400);
+      }
+    }
+
+    const parsed = productFields.safeParse(productBody);
     if (!parsed.success) {
       const issues = parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join(', ');
       return NextResponse.json(
@@ -275,6 +293,19 @@ export async function POST(req: Request) {
           ]
         );
         await logStockChange(client, rows[0].id, Number(existing[0].stock_qty), Number(rows[0].stock_qty), userId || null, 'Stok awal / reaktivasi');
+        if (Number(stock_qty) > 0) {
+          await createOrIncrementBatch(client, {
+            productId: rows[0].id,
+            qty: Number(stock_qty),
+            expiryDate: nearest_expiry_date || null,
+            costPrice: Number(cost_price) || 0,
+            note: 'Stok awal / reaktivasi produk',
+            userId: userId || null,
+          });
+        }
+        if (validatedTiers && validatedTiers.ok) {
+          await replaceProductPricingTiers(client, rows[0].id, validatedTiers.tiers);
+        }
         await client.query('COMMIT');
         inTx = false;
 
@@ -313,6 +344,19 @@ export async function POST(req: Request) {
       );
 
       await logStockChange(client, rows[0].id, 0, Number(rows[0].stock_qty), userId || null, 'Stok awal / reaktivasi');
+      if (Number(stock_qty) > 0) {
+        await createOrIncrementBatch(client, {
+          productId: rows[0].id,
+          qty: Number(stock_qty),
+          expiryDate: nearest_expiry_date || null,
+          costPrice: Number(cost_price) || 0,
+          note: 'Stok awal produk baru',
+          userId: userId || null,
+        });
+      }
+      if (validatedTiers && validatedTiers.ok) {
+        await replaceProductPricingTiers(client, rows[0].id, validatedTiers.tiers);
+      }
       await client.query('COMMIT');
       inTx = false;
 

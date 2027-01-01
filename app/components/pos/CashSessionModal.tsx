@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Wallet, AlertCircle, CheckCircle2, Loader2, LogOut } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import { extractHttpResponseError } from '@/lib/api/client';
 
 interface CashSession {
@@ -357,7 +358,14 @@ export default function CashSessionModal({
                   inputMode="numeric"
                   placeholder="Misal: 100.000"
                   value={amount ? Number(amount.replace(/[^0-9]/g, '')).toLocaleString('id-ID') : ''}
-                  onChange={e => setAmount(e.target.value.replace(/[^0-9]/g, ''))}
+                  onChange={e => {
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'currency',
+                      previousValue: amount,
+                    });
+                    setAmount(res.digits);
+                    setError(res.warning ?? '');
+                  }}
                   className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 pl-10 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors font-semibold"
                   autoFocus
                   required
@@ -382,7 +390,14 @@ export default function CashSessionModal({
                     inputMode="numeric"
                     placeholder="Hitung semua uang tunai saat ini"
                     value={amount ? Number(amount.replace(/[^0-9]/g, '')).toLocaleString('id-ID') : ''}
-                    onChange={e => setAmount(e.target.value.replace(/[^0-9]/g, ''))}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'currency',
+                        previousValue: amount,
+                      });
+                      setAmount(res.digits);
+                      setError(res.warning ?? '');
+                    }}
                     className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 pl-10 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors font-semibold"
                     autoFocus
                     required

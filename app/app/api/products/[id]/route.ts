@@ -1,5 +1,7 @@
 import { beginTransaction, tenantQuery } from '@/lib/transaction';
 import { productFields, logStockChange, validateConsignmentPricing } from '@/lib/product-write';
+import { createOrIncrementBatch, deductStockFefo, syncProductNearestExpiry } from '@/lib/products/batches';
+import { replaceProductPricingTiers, validatePricingTiersArray } from '@/lib/products/pricing-tiers';
 import { NextResponse } from 'next/server';
 import { db as pool } from '@/lib/db';
 import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
@@ -53,7 +55,21 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       return apiError('bad_request', 'Payload pembaruan tidak valid.', 400);
     }
 
-    const validated = productFields.partial().strict().safeParse(body);
+    const rawObj = body as Record<string, unknown>;
+    const hasPricingTiers = 'pricing_tiers' in rawObj;
+    const rawTiers = rawObj.pricing_tiers;
+    let validatedTiers: ReturnType<typeof validatePricingTiersArray> | null = null;
+    if (hasPricingTiers && rawTiers !== undefined && rawTiers !== null) {
+      validatedTiers = validatePricingTiersArray(rawTiers);
+      if (!validatedTiers.ok) {
+        return apiError('validation_error', validatedTiers.error, 400);
+      }
+    }
+    const productBody = hasPricingTiers
+      ? Object.fromEntries(Object.entries(rawObj).filter(([k]) => k !== 'pricing_tiers'))
+      : rawObj;
+
+    const validated = productFields.partial().strict().safeParse(productBody);
     if (!validated.success) {
       const invalidFields = Array.from(
         new Set(
@@ -88,13 +104,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       idx++;
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && !validatedTiers) {
       return apiError('bad_request', 'Tidak ada field yang diperbarui.', 400);
     }
 
-    updates.push('updated_at = now()');
+    const query =
+      updates.length > 0
+        ? `UPDATE warung.products SET ${[...updates, 'updated_at = now()'].join(', ')} WHERE id = $${idx} RETURNING *`
+        : 'SELECT * FROM warung.products WHERE id = $1';
     values.push(id);
-    const query = `UPDATE warung.products SET ${updates.join(', ')} WHERE id = $${idx} RETURNING *`;
 
     const client = await pool.connect();
     let inTx = false;
@@ -156,14 +174,36 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       }
 
       const { rows } = await client.query(query, values);
+      const prevStock = Number(before.rows[0].stock_qty);
+      const nextStock = Number(rows[0].stock_qty);
       await logStockChange(
         client,
         id,
-        Number(before.rows[0].stock_qty),
-        Number(rows[0].stock_qty),
+        prevStock,
+        nextStock,
         userId || null,
         'Penyesuaian stok melalui editor produk'
       );
+      if (nextStock > prevStock) {
+        await createOrIncrementBatch(client, {
+          productId: id,
+          qty: nextStock - prevStock,
+          expiryDate: validated.data.nearest_expiry_date ?? rows[0].nearest_expiry_date ?? null,
+          costPrice: Number(rows[0].cost_price) || 0,
+          note: 'Penambahan stok via editor produk',
+          userId: userId || null,
+        });
+      } else if (nextStock < prevStock) {
+        await deductStockFefo(client, {
+          productId: id,
+          qty: prevStock - nextStock,
+        });
+      } else if (validated.data.nearest_expiry_date !== undefined) {
+        await syncProductNearestExpiry(client, id);
+      }
+      if (validatedTiers && validatedTiers.ok) {
+        await replaceProductPricingTiers(client, id, validatedTiers.tiers);
+      }
       await client.query('COMMIT');
       inTx = false;
 

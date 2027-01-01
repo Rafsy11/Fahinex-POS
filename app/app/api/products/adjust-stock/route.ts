@@ -6,6 +6,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 import { validateProofImageDataUrl } from '@/lib/pos/validate-proof-image';
+import { createOrIncrementBatch, deductStockFefo } from '@/lib/products/batches';
 
 const ALLOWED_MOVEMENT_TYPES = new Set(['restock', 'adjustment', 'damaged', 'expired', 'stolen']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -56,10 +57,14 @@ export async function POST(req: Request) {
       qtyChange,
       note,
       nearestExpiryDate,
+      batchId: rawBatchId,
+      batchCode: rawBatchCode,
       proofImageData,
       proof_image_data,
     } = body;
     const productId = parseUuidParam(rawProductId as string | null | undefined);
+    const preferredBatchId = rawBatchId ? parseUuidParam(String(rawBatchId)) : null;
+    const batchCode = typeof rawBatchCode === 'string' ? rawBatchCode.trim().slice(0, 64) : undefined;
     const parsedQty = Number(qtyChange);
 
     if (!productId || typeof movementType !== 'string' || !movementType || !Number.isFinite(parsedQty) || parsedQty === 0) {
@@ -141,20 +146,32 @@ export async function POST(req: Request) {
         );
       }
 
-      if (cleanedExpiry) {
-        await client.query(
-          `UPDATE warung.products
-           SET stock_qty = stock_qty + $1, nearest_expiry_date = $3::date, updated_at = now()
-           WHERE id = $2 AND is_active = true`,
-          [finalQtyChange, productId, cleanedExpiry]
-        );
+      await client.query(
+        `UPDATE warung.products
+         SET stock_qty = stock_qty + $1, updated_at = now()
+         WHERE id = $2 AND is_active = true`,
+        [finalQtyChange, productId]
+      );
+
+      let resolvedExpiryForNotif = cleanedExpiry;
+      if (finalQtyChange > 0) {
+        const bRes = await createOrIncrementBatch(client, {
+          productId,
+          qty: finalQtyChange,
+          expiryDate: cleanedExpiry,
+          costPrice,
+          batchCode,
+          note: cleanedNote || `Penyesuaian (${movementType})`,
+          userId: userId || null,
+        });
+        resolvedExpiryForNotif = cleanedExpiry ?? bRes.nearestExpiryDate;
       } else {
-        await client.query(
-          `UPDATE warung.products
-           SET stock_qty = stock_qty + $1, updated_at = now()
-           WHERE id = $2 AND is_active = true`,
-          [finalQtyChange, productId]
-        );
+        const dRes = await deductStockFefo(client, {
+          productId,
+          qty: Math.abs(finalQtyChange),
+          preferredBatchId,
+        });
+        resolvedExpiryForNotif = dRes.nearestExpiryDate;
       }
 
       const movRes = await client.query<{ id: string }>(
@@ -193,7 +210,7 @@ export async function POST(req: Request) {
               previous_stock: currentStock,
               new_stock: newStock,
               unit,
-              nearest_expiry_date: cleanedExpiry,
+              nearest_expiry_date: resolvedExpiryForNotif,
               note: cleanedNote || null,
               stock_movement_id: stockMovementId,
               has_proof_image: Boolean(validatedProofDataUrl),

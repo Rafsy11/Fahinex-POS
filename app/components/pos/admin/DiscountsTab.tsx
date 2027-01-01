@@ -18,6 +18,7 @@ import {
 import type { Product } from '../AdminWorkspace';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { extractHttpResponseError } from '@/lib/api/client';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import {
   formatCurrencyInput,
   parseCurrencyDigits,
@@ -716,12 +717,18 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
                 ) : (
                   <input
                     id="discount-modal-value"
-                    type="number"
-                    min="0"
-                    max={MAX_PERCENTAGE_DISCOUNT}
-                    step="0.5"
+                    type="text"
+                    inputMode="decimal"
                     value={discountValue}
-                    onChange={e => setDiscountValue(e.target.value)}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'quantity',
+                        allowDecimal: true,
+                        previousValue: discountValue,
+                      });
+                      setDiscountValue(res.digits);
+                      setDiscountFormError(res.warning ?? '');
+                    }}
                     placeholder="Contoh: 10"
                     disabled={savingDiscount}
                     required

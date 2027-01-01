@@ -2121,6 +2121,8 @@ impl ApiProductItem {
                     min_qty: t.min_qty,
                     tier_price: t.tier_price,
                     name: t.name.unwrap_or_default(),
+                    starts_at: t.starts_at,
+                    expires_at: t.expires_at,
                 })
                 .collect(),
             active_discount: self.active_discount.map(|d| ProductDiscountDto {
@@ -2153,6 +2155,10 @@ struct ApiPricingTier {
     tier_price: f64,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    starts_at: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

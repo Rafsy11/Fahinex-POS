@@ -13,7 +13,7 @@ import { Product } from '../AdminWorkspace';
 interface ProductConversionTabProps {
   products: Product[];
   fetchProducts: (query?: string) => Promise<void>;
-  onToast: (msg: string, type: 'success' | 'error') => void;
+  onToast: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
 /**
@@ -326,9 +326,11 @@ export default function ProductConversionTab({
                 type="text"
                 inputMode="numeric"
                 value={convertSourceQty}
-                onChange={e =>
-                  setConvertSourceQty(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)
-                }
+                onChange={e => {
+                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: convertSourceQty });
+                  setConvertSourceQty(res.digits);
+                  if (res.warning) onToast(res.warning, 'info');
+                }}
                 className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors"
                 required
                 disabled={saving}
@@ -345,9 +347,11 @@ export default function ProductConversionTab({
                 inputMode="numeric"
                 placeholder="Misal: 12"
                 value={convertRatio}
-                onChange={e =>
-                  setConvertRatio(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)
-                }
+                onChange={e => {
+                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: convertRatio });
+                  setConvertRatio(res.digits);
+                  if (res.warning) onToast(res.warning, 'info');
+                }}
                 className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors"
                 required
                 disabled={saving}
@@ -466,9 +470,11 @@ export default function ProductConversionTab({
                 inputMode="numeric"
                 placeholder="Misal: 12"
                 value={mapRatio}
-                onChange={e =>
-                  setMapRatio(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)
-                }
+                onChange={e => {
+                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: mapRatio });
+                  setMapRatio(res.digits);
+                  if (res.warning) onToast(res.warning, 'info');
+                }}
                 className="bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
               />
             </div>
@@ -532,11 +538,18 @@ export default function ProductConversionTab({
                       <input
                         id={`quick-convert-qty-${m.id}`}
                         name={`quick_convert_qty_${m.id}`}
-                        type="number"
-                        min="1"
+                        type="text"
+                        inputMode="numeric"
                         aria-label={`Jumlah pecah ${m.source_name}`}
                         value={quickConvertQtys[m.id] || '1'}
-                        onChange={e => setQuickConvertQtys(prev => ({ ...prev, [m.id]: e.target.value }))}
+                        onChange={e => {
+                          const res = sanitizeNumericFieldInput(e.target.value, {
+                            kind: 'quantity',
+                            previousValue: quickConvertQtys[m.id] || '1',
+                          });
+                          setQuickConvertQtys(prev => ({ ...prev, [m.id]: res.digits }));
+                          if (res.warning) onToast(res.warning, 'info');
+                        }}
                         className="w-14 bg-surface-container border border-outline-variant rounded-md px-1.5 py-1 text-center font-medium font-mono text-xs text-on-surface focus:border-primary outline-none"
                         title="Jumlah bungkus yang ingin dikonversi"
                       />

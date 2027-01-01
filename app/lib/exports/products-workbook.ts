@@ -762,6 +762,26 @@ export async function parseProductsXlsxBuffer(
       errors.push({ line: r, reason: 'Stok harus angka >= 0.' });
       continue;
     }
+    if (!Number.isFinite(reorderThreshold) || reorderThreshold < 0) {
+      errors.push({ line: r, reason: 'Batas min stok tidak boleh negatif.' });
+      continue;
+    }
+    if (
+      idx.wholesale_min_qty > 0 &&
+      Number.isFinite(wholesaleMinQty) &&
+      (!Number.isInteger(wholesaleMinQty) || wholesaleMinQty < 2)
+    ) {
+      errors.push({ line: r, reason: 'Minim grosir harus bilangan bulat >= 2 (tidak boleh negatif).' });
+      continue;
+    }
+    if (idx.wholesale_price > 0 && Number.isFinite(wholesalePrice) && wholesalePrice <= 0) {
+      errors.push({ line: r, reason: 'Harga grosir harus angka > 0 (tidak boleh negatif).' });
+      continue;
+    }
+    if (idx.consignment_cost_share > 0 && Number.isFinite(costShare) && costShare < 0) {
+      errors.push({ line: r, reason: 'Setoran konsinyasi tidak boleh negatif.' });
+      continue;
+    }
 
     rows.push({
       barcode,
@@ -771,10 +791,7 @@ export async function parseProductsXlsxBuffer(
       cost_price: Math.round(costPrice),
       sell_price: Math.round(sellPrice),
       stock_qty: Math.round(stockQty),
-      reorder_threshold:
-        Number.isFinite(reorderThreshold) && reorderThreshold >= 0
-          ? Math.round(reorderThreshold)
-          : 5,
+      reorder_threshold: Math.round(reorderThreshold),
       ...(Number.isFinite(wholesaleMinQty) && wholesaleMinQty >= 2 && Number.isFinite(wholesalePrice) && wholesalePrice > 0
         ? {
             wholesale_min_qty: Math.round(wholesaleMinQty),

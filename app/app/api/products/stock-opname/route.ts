@@ -8,6 +8,7 @@ import { apiError, parseUuidParam } from '@/lib/api/response';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { jakartaDate } from '@/lib/date';
 import { randomBytes } from 'node:crypto';
+import { createOrIncrementBatch, deductStockFefo } from '@/lib/products/batches';
 
 const MAX_OPNAME_ITEMS = 500;
 const RECENT_SESSIONS_LIMIT = 20;
@@ -292,6 +293,23 @@ export async function POST(req: NextRequest) {
           userId || null,
         ]
       );
+
+      for (const item of changedItems) {
+        if (item.varianceQty > 0) {
+          await createOrIncrementBatch(client, {
+            productId: item.productId,
+            qty: item.varianceQty,
+            costPrice: item.costPrice,
+            note: moveNote,
+            userId: userId || null,
+          });
+        } else if (item.varianceQty < 0) {
+          await deductStockFefo(client, {
+            productId: item.productId,
+            qty: Math.abs(item.varianceQty),
+          });
+        }
+      }
     }
 
     await client.query('COMMIT');

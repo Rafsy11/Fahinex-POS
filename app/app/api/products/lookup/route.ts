@@ -34,7 +34,9 @@ export async function GET(request: NextRequest) {
               COALESCE(
                 (SELECT json_agg(t ORDER BY min_qty) 
                  FROM warung.product_pricing_tiers t 
-                 WHERE t.product_id = p.id), 
+                 WHERE t.product_id = p.id
+                   AND (t.starts_at IS NULL OR t.starts_at <= NOW())
+                   AND (t.expires_at IS NULL OR t.expires_at >= NOW())), 
                 '[]'::json
               ) as pricing_tiers,
               (SELECT json_build_object(

@@ -16,6 +16,10 @@ import { extractHttpResponseError } from '@/lib/api/client';
 import dynamic from 'next/dynamic';
 import ModalDialog from '@/components/ui/ModalDialog';
 import CategoryCombobox from '@/components/ui/CategoryCombobox';
+import WholesaleTiersEditor, {
+  serializeDraftTiers,
+  type DraftWholesaleTier,
+} from '@/components/pos/WholesaleTiersEditor';
 
 const CameraScannerModal = dynamic(() => import('@/components/pos/CameraScannerModal'), { ssr: false });
 
@@ -167,6 +171,10 @@ export default function CartTable({
   const [catalogCategory, setCatalogCategory] = useState('Umum');
   const [catalogCostStr, setCatalogCostStr] = useState('');
   const [catalogStockStr, setCatalogStockStr] = useState('10');
+  const [catalogCostWarning, setCatalogCostWarning] = useState<string | null>(null);
+  const [catalogStockWarning, setCatalogStockWarning] = useState<string | null>(null);
+  const [catalogDraftTiers, setCatalogDraftTiers] = useState<DraftWholesaleTier[]>([]);
+  const [catalogTierHasWarnings, setCatalogTierHasWarnings] = useState(false);
 
   const categoryOptions = useMemo(
     () => mergeCategoryOptions(getAllCachedProducts(), [catalogCategory]),
@@ -189,6 +197,10 @@ export default function CartTable({
     setCatalogCategory('Umum');
     setCatalogCostStr('');
     setCatalogStockStr('10');
+    setCatalogCostWarning(null);
+    setCatalogStockWarning(null);
+    setCatalogDraftTiers([]);
+    setCatalogTierHasWarnings(false);
   }, []);
 
   // Keep selection state in sync with items list
@@ -1169,6 +1181,15 @@ export default function CartTable({
                 setCustomError(`Stok awal harus bilangan bulat minimal ${qty} (sesuai kuantitas keranjang).`);
                 return;
               }
+              if (catalogTierHasWarnings) {
+                setCustomError('Perbaiki peringatan input pada skema harga grosir terlebih dahulu.');
+                return;
+              }
+              const serializedTiers = serializeDraftTiers(catalogDraftTiers);
+              if (!serializedTiers.ok) {
+                setCustomError(serializedTiers.error);
+                return;
+              }
               const costPrice = catalogCostStr ? parseInt(catalogCostStr, 10) || 0 : 0;
               const generatedSku =
                 catalogBarcode.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
@@ -1185,6 +1206,9 @@ export default function CartTable({
                     cost_price: costPrice,
                     stock_qty: stockQty,
                     category: catalogCategory.trim() || 'Umum',
+                    ...(serializedTiers.payload.length > 0
+                      ? { pricing_tiers: serializedTiers.payload }
+                      : {}),
                   }),
                 });
                 const data = await res.json().catch(() => ({}));
@@ -1425,7 +1449,10 @@ export default function CartTable({
                   value={customPriceStr ? Number(customPriceStr).toLocaleString('id-ID') : ''}
                   onChange={e => {
                     if (selectedCatalogProduct) return;
-                    const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency' });
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'currency',
+                      previousValue: customPriceStr,
+                    });
                     setCustomPriceStr(res.digits);
                     setCustomPriceWarning(res.warning);
                     setCustomError('');
@@ -1474,7 +1501,10 @@ export default function CartTable({
                   inputMode="numeric"
                   value={customQtyStr}
                   onChange={e => {
-                    const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'quantity',
+                      previousValue: customQtyStr,
+                    });
                     setCustomQtyStr(res.digits);
                     setCustomQtyWarning(res.warning);
                     setCustomError('');
@@ -1590,13 +1620,25 @@ export default function CartTable({
                       inputMode="numeric"
                       value={catalogCostStr ? Number(catalogCostStr).toLocaleString('id-ID') : ''}
                       onChange={e => {
-                        const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency' });
+                        const res = sanitizeNumericFieldInput(e.target.value, {
+                          kind: 'currency',
+                          previousValue: catalogCostStr,
+                        });
                         setCatalogCostStr(res.digits);
+                        setCatalogCostWarning(res.warning);
                       }}
                       placeholder="0"
                       disabled={submittingCustom}
-                      className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                      className={`bg-surface-dim border rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none ${
+                        catalogCostWarning ? 'border-warning' : 'border-outline-variant'
+                      }`}
                     />
+                    {catalogCostWarning && (
+                      <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                        <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{catalogCostWarning}</span>
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-col gap-1">
                     <label htmlFor="custom-catalog-stock" className="text-[11px] font-semibold text-on-surface-variant">
@@ -1609,13 +1651,33 @@ export default function CartTable({
                       required={saveToCatalog}
                       value={catalogStockStr ? Number(catalogStockStr).toLocaleString('id-ID') : ''}
                       onChange={e => {
-                        const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                        const res = sanitizeNumericFieldInput(e.target.value, {
+                          kind: 'quantity',
+                          previousValue: catalogStockStr,
+                        });
                         setCatalogStockStr(res.digits);
+                        setCatalogStockWarning(res.warning);
                         setCustomError('');
                       }}
                       placeholder="10"
                       disabled={submittingCustom}
-                      className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono font-semibold text-on-surface focus:border-primary outline-none"
+                      className={`bg-surface-dim border rounded-lg px-2.5 py-2 text-xs font-mono font-semibold text-on-surface focus:border-primary outline-none ${
+                        catalogStockWarning ? 'border-warning' : 'border-outline-variant'
+                      }`}
+                    />
+                    {catalogStockWarning && (
+                      <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                        <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{catalogStockWarning}</span>
+                      </p>
+                    )}
+                  </div>
+                  <div className="sm:col-span-2 pt-1">
+                    <WholesaleTiersEditor
+                      tiers={catalogDraftTiers}
+                      onChange={setCatalogDraftTiers}
+                      onWarningsChange={setCatalogTierHasWarnings}
+                      label="Harga Grosir & Masa Berlaku (Opsional)"
                     />
                   </div>
                 </div>

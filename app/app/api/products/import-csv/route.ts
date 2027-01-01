@@ -6,6 +6,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { MAX_CSV_IMPORT_ROWS, type CsvProductRow } from '@/lib/products/csv';
 import { apiError } from '@/lib/api/response';
+import { createOrIncrementBatch, deductStockFefo } from '@/lib/products/batches';
 
 const MAX_SKIPPED_ROW_DETAILS = 50;
 
@@ -49,6 +50,30 @@ function validateImportRow(raw: unknown): ImportRowValidationResult {
   }
   if (!Number.isFinite(stockQty) || stockQty < 0) {
     return { ok: false, barcode, reason: 'Stok tidak boleh negatif.' };
+  }
+  if (
+    r.reorder_threshold !== undefined &&
+    r.reorder_threshold !== null &&
+    r.reorder_threshold !== '' &&
+    (!Number.isFinite(reorderThreshold) || reorderThreshold < 0)
+  ) {
+    return { ok: false, barcode, reason: 'Batas min stok tidak boleh negatif.' };
+  }
+  if (
+    r.wholesale_min_qty !== undefined &&
+    r.wholesale_min_qty !== null &&
+    r.wholesale_min_qty !== '' &&
+    (!Number.isFinite(wMin) || !Number.isInteger(wMin) || wMin < 2)
+  ) {
+    return { ok: false, barcode, reason: 'Minim grosir harus bilangan bulat >= 2.' };
+  }
+  if (
+    r.wholesale_price !== undefined &&
+    r.wholesale_price !== null &&
+    r.wholesale_price !== '' &&
+    (!Number.isFinite(wPrice) || wPrice <= 0)
+  ) {
+    return { ok: false, barcode, reason: 'Harga grosir harus > 0.' };
   }
 
   return {
@@ -282,7 +307,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Batch-insert stock movements
+    // 4. Batch-insert stock movements & sync FEFO batches
     if (movements.length > 0) {
       await client.query(
         `INSERT INTO warung.stock_movements (product_id, movement_type, qty_change, cost_price_snapshot, note, created_by)
@@ -295,6 +320,22 @@ export async function POST(req: NextRequest) {
           userId || null,
         ]
       );
+      for (const m of movements) {
+        if (m.qtyDelta > 0) {
+          await createOrIncrementBatch(client, {
+            productId: m.productId,
+            qty: m.qtyDelta,
+            costPrice: m.costPrice,
+            note: m.note,
+            userId: userId || null,
+          });
+        } else if (m.qtyDelta < 0) {
+          await deductStockFefo(client, {
+            productId: m.productId,
+            qty: Math.abs(m.qtyDelta),
+          });
+        }
+      }
     }
 
     await client.query('COMMIT');

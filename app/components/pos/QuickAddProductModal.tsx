@@ -10,6 +10,10 @@ import {
   normalizeCategoryDisplay,
   sanitizeNumericFieldInput,
 } from '@/lib/pos/product-input-validation';
+import WholesaleTiersEditor, {
+  serializeDraftTiers,
+  type DraftWholesaleTier,
+} from '@/components/pos/WholesaleTiersEditor';
 
 interface QuickAddProductModalProps {
   barcode: string;
@@ -38,6 +42,8 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
     stock?: string;
     price?: string;
   }>({});
+  const [wholesaleTiers, setWholesaleTiers] = useState<DraftWholesaleTier[]>([]);
+  const [hasTierWarnings, setHasTierWarnings] = useState(false);
   const [saving, setSaving]     = useState(false);
   const [error, setError]       = useState('');
   const nameRef = useRef<HTMLInputElement>(null);
@@ -77,15 +83,16 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
   const cost = costStr === '' ? NaN : parseInt(costStr, 10);
   const stock = stockStr === '' ? NaN : parseInt(stockStr, 10);
   const isPriceBelowCost = price > 0 && Number.isFinite(cost) && cost > 0 && price < cost;
-  const canSubmit = name.trim().length > 0 && price > 0 && costStr !== '' && Number.isFinite(cost) && cost >= 0 && Number.isInteger(stock) && stock > 0 && !saving;
+  const canSubmit = name.trim().length > 0 && price > 0 && costStr !== '' && Number.isFinite(cost) && cost >= 0 && Number.isInteger(stock) && stock > 0 && !hasTierWarnings && !saving;
 
   const handleNumericChange = (
     field: 'cost' | 'stock' | 'price',
     rawValue: string,
+    currentValue: string,
     setter: React.Dispatch<React.SetStateAction<string>>,
     kind: 'currency' | 'quantity'
   ) => {
-    const result = sanitizeNumericFieldInput(rawValue, { kind });
+    const result = sanitizeNumericFieldInput(rawValue, { kind, previousValue: currentValue });
     setter(result.digits);
     setFieldWarnings(prev => ({
       ...prev,
@@ -96,6 +103,12 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
   const handleSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
+
+    const serializedTiers = serializeDraftTiers(wholesaleTiers);
+    if (!serializedTiers.ok) {
+      setError(serializedTiers.error);
+      return;
+    }
 
     setSaving(true);
     setError('');
@@ -112,6 +125,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
           cost_price: cost,
           stock_qty: stock,
           category: normalizedCategory,
+          ...(serializedTiers.payload.length > 0 ? { pricing_tiers: serializedTiers.payload } : {}),
         }),
       });
 
@@ -139,7 +153,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
     } finally {
       setSaving(false);
     }
-  }, [canSubmit, barcode, name, price, cost, stock, category, onSaved]);
+  }, [canSubmit, barcode, name, price, cost, stock, category, wholesaleTiers, onSaved]);
 
   return (
     <ModalDialog
@@ -222,7 +236,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
               disabled={saving}
               placeholder="Contoh: 2500"
               value={costStr ? Number(costStr).toLocaleString('id-ID') : ''}
-              onChange={e => handleNumericChange('cost', e.target.value, setCostStr, 'currency')}
+              onChange={e => handleNumericChange('cost', e.target.value, costStr, setCostStr, 'currency')}
               className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-sm font-mono text-on-surface focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/40 ${
                 fieldWarnings.cost ? 'border-warning' : 'border-outline-variant'
               }`}
@@ -246,7 +260,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
               disabled={saving}
               placeholder="Contoh: 12"
               value={stockStr ? Number(stockStr).toLocaleString('id-ID') : ''}
-              onChange={e => handleNumericChange('stock', e.target.value, setStockStr, 'quantity')}
+              onChange={e => handleNumericChange('stock', e.target.value, stockStr, setStockStr, 'quantity')}
               className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-sm font-mono text-on-surface focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/40 ${
                 fieldWarnings.stock ? 'border-warning' : 'border-outline-variant'
               }`}
@@ -274,7 +288,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
               type="text"
               inputMode="numeric"
               value={priceStr ? Number(priceStr).toLocaleString('id-ID') : ''}
-              onChange={e => handleNumericChange('price', e.target.value, setPriceStr, 'currency')}
+              onChange={e => handleNumericChange('price', e.target.value, priceStr, setPriceStr, 'currency')}
               placeholder="Contoh: 3500"
               className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 pl-10 text-on-surface font-mono text-sm font-bold focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/40 ${
                 fieldWarnings.price ? 'border-warning' : 'border-outline-variant'
@@ -311,6 +325,12 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
             inputClassName="w-full bg-surface-dim border border-outline-variant rounded-lg pl-3 pr-9 py-2.5 text-sm text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus:border-primary transition-colors disabled:opacity-50"
           />
         </div>
+
+        <WholesaleTiersEditor
+          tiers={wholesaleTiers}
+          onChange={setWholesaleTiers}
+          onWarningsChange={setHasTierWarnings}
+        />
 
         {error && (
           <div id="quick-add-product-error" role="alert" className="bg-error-container text-on-error-container text-xs rounded-lg px-3 py-2.5 border border-error/25">

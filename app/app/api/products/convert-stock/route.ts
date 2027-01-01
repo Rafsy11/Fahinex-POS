@@ -5,6 +5,7 @@ import { MANAGEMENT_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac'
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
+import { createOrIncrementBatch, deductStockFefo } from '@/lib/products/batches';
 
 class StockBusinessError extends Error {
   readonly code: string;
@@ -125,12 +126,26 @@ export async function POST(req: Request) {
         'UPDATE warung.products SET stock_qty = stock_qty - $1, updated_at = now() WHERE id = $2',
         [sQty, sourceProductId]
       );
+      const sourceDeduction = await deductStockFefo(client, {
+        productId: sourceProductId,
+        qty: sQty,
+      });
+      const inheritedExpiry =
+        sourceDeduction.allocations.find(a => a.expiry_date)?.expiry_date ?? null;
 
       const totalDestQty = sQty * cRatio;
       await client.query(
         'UPDATE warung.products SET stock_qty = stock_qty + $1, updated_at = now() WHERE id = $2',
         [totalDestQty, destProductId]
       );
+      await createOrIncrementBatch(client, {
+        productId: destProductId,
+        qty: totalDestQty,
+        expiryDate: inheritedExpiry,
+        costPrice: Number(destProduct.cost_price) || 0,
+        note: `Konversi dari ${sourceProduct.name}`,
+        userId: userId || null,
+      });
 
       const defaultNote = `Konversi produk: ${sQty} ${sourceProduct.name} ke ${totalDestQty} ${destProduct.name}`;
       const finalNote = typeof note === 'string' && note.trim() ? note.trim() : defaultNote;

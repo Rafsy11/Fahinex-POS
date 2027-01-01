@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { MANAGEMENT_ROLES, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { apiError, parseUuidParam } from '@/lib/api/response';
+import { replaceProductPricingTiers, validatePricingTiersArray } from '@/lib/products/pricing-tiers';
 
 export async function GET(
   req: NextRequest,
@@ -25,7 +26,8 @@ export async function GET(
   try {
     const { rows } = await tenantQuery(
       tenantCtx,
-      `SELECT id, product_id, min_qty::float as min_qty, tier_price::float as tier_price, name
+      `SELECT id, product_id, min_qty::float as min_qty, tier_price::float as tier_price, name,
+              starts_at, expires_at
        FROM warung.product_pricing_tiers
        WHERE product_id = $1
        ORDER BY min_qty ASC`,
@@ -60,33 +62,19 @@ export async function POST(
     return apiError('invalid_uuid', 'Format ID produk tidak valid.', 400);
   }
 
-  let tiers: Array<{ min_qty: unknown; tier_price: unknown; name: unknown }>;
+  let rawTiers: unknown;
   try {
     const body = await req.json();
-    if (!Array.isArray(body?.tiers) || body.tiers.length > 50) {
-      return apiError('bad_request', 'Format data tidak valid. Tiers harus berupa array (maks. 50).', 400);
-    }
-    tiers = body.tiers;
+    rawTiers = body?.tiers;
   } catch {
     return apiError('bad_request', 'Format JSON tidak valid.', 400);
   }
 
-  const normalized: Array<{ min_qty: number; tier_price: number; name: string }> = [];
-  for (const t of tiers) {
-    const minQty = Number(t.min_qty);
-    const tierPrice = Number(t.tier_price);
-    const name = typeof t.name === 'string' ? t.name.trim() : '';
-    if (!Number.isFinite(minQty) || minQty <= 0) {
-      return apiError('validation_error', 'Kuantitas minimum harus berupa angka positif.', 400);
-    }
-    if (!Number.isFinite(tierPrice) || tierPrice < 0) {
-      return apiError('validation_error', 'Harga tingkatan harus berupa angka non-negatif.', 400);
-    }
-    if (!name || name.length > 100) {
-      return apiError('validation_error', 'Nama tingkatan harga wajib diisi (maks. 100 karakter).', 400);
-    }
-    normalized.push({ min_qty: minQty, tier_price: tierPrice, name });
+  const validated = validatePricingTiersArray(rawTiers);
+  if (!validated.ok) {
+    return apiError('validation_error', validated.error, 400);
   }
+  const normalized = validated.tiers;
 
   const client = await db.connect();
   let inTx = false;
@@ -101,24 +89,11 @@ export async function POST(
       return apiError('not_found', 'Produk tidak ditemukan.', 404);
     }
 
-    await client.query('DELETE FROM warung.product_pricing_tiers WHERE product_id = $1', [id]);
-
-    if (normalized.length > 0) {
-      await client.query(
-        `INSERT INTO warung.product_pricing_tiers (product_id, min_qty, tier_price, name)
-         SELECT $1, unnest($2::numeric[]), unnest($3::numeric[]), unnest($4::text[])`,
-        [
-          id,
-          normalized.map(t => t.min_qty),
-          normalized.map(t => t.tier_price),
-          normalized.map(t => t.name),
-        ]
-      );
-    }
+    await replaceProductPricingTiers(client, id, normalized);
 
     await client.query('COMMIT');
     inTx = false;
-    return NextResponse.json({ success: true, message: 'Pricing tiers successfully saved.' });
+    return NextResponse.json({ success: true, message: 'Skema harga grosir berhasil disimpan.' });
   } catch (err) {
     if (inTx) {
       await client.query('ROLLBACK').catch(() => {});

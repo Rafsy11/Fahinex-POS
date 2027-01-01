@@ -2,12 +2,17 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback, useId } from 'react';
 import dynamic from 'next/dynamic';
-import { Package, Trash2, Plus, Search, Loader2, Tag, Edit2, AlertCircle, AlertTriangle, Save, Camera, Upload, Download, FileSpreadsheet, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Package, Trash2, Plus, Search, Loader2, Tag, Edit2, AlertCircle, AlertTriangle, Save, Camera, Upload, Download, FileSpreadsheet, ChevronDown, ChevronLeft, ChevronRight, Layers } from 'lucide-react';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import ModalDialog from '@/components/ui/ModalDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import CategoryCombobox from '@/components/ui/CategoryCombobox';
 import ExpiryAlertModal, { type ExpiringProductItem } from '@/components/pos/ExpiryAlertModal';
+import ProductBatchesModal from '@/components/pos/ProductBatchesModal';
+import WholesaleTiersEditor, {
+  serializeDraftTiers,
+  type DraftWholesaleTier,
+} from '@/components/pos/WholesaleTiersEditor';
 import { SkeletonTableRows } from '@/components/ui/Skeleton';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { slugifyStoreName } from '@/lib/store-settings-types';
@@ -60,7 +65,7 @@ interface ProductManagementTabProps {
   totalProductsCount?: number;
   loading: boolean;
   fetchProducts: (query?: string) => Promise<void>;
-  onToast: (msg: string, type: 'success' | 'error' | 'warning') => void;
+  onToast: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void;
   handleOpenTiersModal: (prod: Product) => void;
   scannedBarcode?: { code: string; timestamp: number } | null;
 }
@@ -261,6 +266,9 @@ export default function ProductManagementTab({
 
   // Expiry date state
   const [nearestExpiryDate, setNearestExpiryDate] = useState('');
+  const [wholesaleTiers, setWholesaleTiers] = useState<DraftWholesaleTier[]>([]);
+  const [hasTierWarnings, setHasTierWarnings] = useState(false);
+  const [batchesTarget, setBatchesTarget] = useState<Product | null>(null);
 
   // Optional product thumbnail state
   const productImageFileRef = useRef<HTMLInputElement>(null);
@@ -316,10 +324,11 @@ export default function ProductManagementTab({
   const handleNumericFieldChange = (
     field: 'cost' | 'sell' | 'stock' | 'reorder' | 'consignmentCost',
     rawValue: string,
+    currentValue: string,
     setter: React.Dispatch<React.SetStateAction<string>>,
     kind: 'currency' | 'quantity'
   ) => {
-    const result = sanitizeNumericFieldInput(rawValue, { kind });
+    const result = sanitizeNumericFieldInput(rawValue, { kind, previousValue: currentValue });
     setter(result.digits);
     setFieldWarnings(prev => ({
       ...prev,
@@ -341,6 +350,8 @@ export default function ProductManagementTab({
     setConsignmentSupplierName('');
     setConsignmentCostShare('');
     setNearestExpiryDate('');
+    setWholesaleTiers([]);
+    setHasTierWarnings(false);
     setProductImageDraft(null);
     setProductImageRemoved(false);
     setProductImageError('');
@@ -355,14 +366,31 @@ export default function ProductManagementTab({
     setName(prod.name);
     setCategory(normalizeCategoryDisplay(prod.category));
     setUnit(prod.unit);
-    setCostPrice(prod.cost_price ? Math.round(Number(prod.cost_price)).toString() : '');
-    setSellPrice(prod.sell_price ? Math.round(Number(prod.sell_price)).toString() : '');
-    setStockQty(prod.stock_qty ? Math.round(Number(prod.stock_qty)).toString() : '');
-    setReorderThreshold(prod.reorder_threshold ? Math.round(Number(prod.reorder_threshold)).toString() : '5');
+    setCostPrice(prod.cost_price !== undefined && prod.cost_price !== null ? Math.round(Number(prod.cost_price)).toString() : '');
+    setSellPrice(prod.sell_price !== undefined && prod.sell_price !== null ? Math.round(Number(prod.sell_price)).toString() : '');
+    setStockQty(prod.stock_qty !== undefined && prod.stock_qty !== null ? Math.round(Number(prod.stock_qty)).toString() : '');
+    setReorderThreshold(
+      prod.reorder_threshold !== undefined && prod.reorder_threshold !== null
+        ? Math.round(Number(prod.reorder_threshold)).toString()
+        : ''
+    );
     setIsConsignment(!!prod.is_consignment);
     setConsignmentSupplierName(prod.consignment_supplier_name || '');
     setConsignmentCostShare(prod.consignment_cost_share ? Math.round(Number(prod.consignment_cost_share)).toString() : '');
     setNearestExpiryDate(prod.nearest_expiry_date ? prod.nearest_expiry_date.substring(0, 10) : '');
+    setWholesaleTiers(
+      Array.isArray(prod.pricing_tiers)
+        ? prod.pricing_tiers.map(t => ({
+            name: String(t.name ?? ''),
+            min_qty: t.min_qty !== undefined && t.min_qty !== null ? String(Math.round(Number(t.min_qty))) : '',
+            tier_price: t.tier_price !== undefined && t.tier_price !== null ? String(Math.round(Number(t.tier_price))) : '',
+            permanent: !t.starts_at && !t.expires_at,
+            starts_at: t.starts_at ? String(t.starts_at).slice(0, 10) : '',
+            expires_at: t.expires_at ? String(t.expires_at).slice(0, 10) : '',
+          }))
+        : []
+    );
+    setHasTierWarnings(false);
     setProductImageDraft(null);
     setProductImageRemoved(false);
     setProductImageError('');
@@ -747,10 +775,26 @@ export default function ProductManagementTab({
       return;
     }
 
+    const activeWarnings = Object.values(fieldWarnings).filter(Boolean);
+    if (activeWarnings.length > 0 || hasTierWarnings) {
+      setFormError('Perbaiki peringatan input angka (minus, desimal, atau huruf) sebelum menyimpan.');
+      return;
+    }
+
+    const serializedTiers = serializeDraftTiers(wholesaleTiers);
+    if (!serializedTiers.ok) {
+      setFormError(serializedTiers.error);
+      return;
+    }
+
     const sellPriceNum = Number(sellPrice);
     const costPriceNum = costPrice ? Number(costPrice) : 0;
     const stockQtyNum = Number(stockQty);
-    const reorderThresholdNum = reorderThreshold ? Number(reorderThreshold) : 5;
+    if (reorderThreshold.trim() === '') {
+      setFormError('Batas minimum stok wajib diisi angka bulat 0 atau positif.');
+      return;
+    }
+    const reorderThresholdNum = Number(reorderThreshold);
 
     if (isNaN(sellPriceNum) || sellPriceNum <= 0) {
       setFormError('Harga jual harus berupa angka positif.');
@@ -764,8 +808,8 @@ export default function ProductManagementTab({
       setFormError('Jumlah stok tidak boleh negatif.');
       return;
     }
-    if (isNaN(reorderThresholdNum) || reorderThresholdNum < 0) {
-      setFormError('Batas minimum stok tidak boleh negatif.');
+    if (!Number.isInteger(reorderThresholdNum) || reorderThresholdNum < 0) {
+      setFormError('Batas minimum stok harus berupa bilangan bulat 0 atau positif.');
       return;
     }
 
@@ -804,6 +848,9 @@ export default function ProductManagementTab({
           consignment_supplier_name: isConsignment ? consignmentSupplierName.trim() : null,
           consignment_cost_share: isConsignment ? supplierCostShareNum : null,
           nearest_expiry_date: nearestExpiryDate ? nearestExpiryDate.substring(0, 10) : null,
+          ...(editingProduct || serializedTiers.payload.length > 0
+            ? { pricing_tiers: serializedTiers.payload }
+            : {}),
         }),
       });
 
@@ -1268,6 +1315,15 @@ export default function ProductManagementTab({
                         </button>
                         <button
                           type="button"
+                          onClick={() => setBatchesTarget(prod)}
+                          aria-label={`Batch FEFO ${prod.name}`}
+                          title="Kelola Batch & Kedaluwarsa"
+                          className="min-w-[var(--target-size)] min-h-[var(--target-size)] inline-flex items-center justify-center p-2 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+                        >
+                          <Layers size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleOpenTiersModal(prod)}
                           aria-label={`Harga grosir ${prod.name}`}
                           title="Kelola Harga Grosir"
@@ -1497,6 +1553,15 @@ export default function ProductManagementTab({
                     </td>
                     <td className="py-2.5 pl-2 pr-3 text-center whitespace-nowrap">
                       <div className="flex items-center justify-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setBatchesTarget(prod)}
+                          aria-label={`Batch FEFO ${prod.name}`}
+                          className="p-1.5 hover:bg-surface-container-high hover:text-on-surface rounded-md text-on-surface-variant transition-colors cursor-pointer shrink-0"
+                          title="Kelola Batch & Kedaluwarsa (FEFO)"
+                        >
+                          <Layers size={14} aria-hidden="true" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleOpenTiersModal(prod)}
@@ -1762,7 +1827,7 @@ export default function ProductManagementTab({
                 type="text"
                 inputMode="numeric"
                 value={costPrice ? Number(costPrice).toLocaleString('id-ID') : ''}
-                onChange={e => handleNumericFieldChange('cost', e.target.value, setCostPrice, 'currency')}
+                onChange={e => handleNumericFieldChange('cost', e.target.value, costPrice, setCostPrice, 'currency')}
                 placeholder="0"
                 className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-signal-teal outline-none transition-colors ${
                   fieldWarnings.cost ? 'border-warning' : 'border-outline-variant'
@@ -1785,7 +1850,7 @@ export default function ProductManagementTab({
                 type="text"
                 inputMode="numeric"
                 value={sellPrice ? Number(sellPrice).toLocaleString('id-ID') : ''}
-                onChange={e => handleNumericFieldChange('sell', e.target.value, setSellPrice, 'currency')}
+                onChange={e => handleNumericFieldChange('sell', e.target.value, sellPrice, setSellPrice, 'currency')}
                 placeholder="0"
                 className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-signal-teal outline-none transition-colors ${
                   fieldWarnings.sell ? 'border-warning' : 'border-outline-variant'
@@ -1819,7 +1884,7 @@ export default function ProductManagementTab({
                 type="text"
                 inputMode="numeric"
                 value={stockQty ? Number(stockQty).toLocaleString('id-ID') : ''}
-                onChange={e => handleNumericFieldChange('stock', e.target.value, setStockQty, 'quantity')}
+                onChange={e => handleNumericFieldChange('stock', e.target.value, stockQty, setStockQty, 'quantity')}
                 placeholder="0"
                 className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-signal-teal outline-none transition-colors ${
                   fieldWarnings.stock ? 'border-warning' : 'border-outline-variant'
@@ -1843,7 +1908,7 @@ export default function ProductManagementTab({
                 type="text"
                 inputMode="numeric"
                 value={reorderThreshold ? Number(reorderThreshold).toLocaleString('id-ID') : ''}
-                onChange={e => handleNumericFieldChange('reorder', e.target.value, setReorderThreshold, 'quantity')}
+                onChange={e => handleNumericFieldChange('reorder', e.target.value, reorderThreshold, setReorderThreshold, 'quantity')}
                 placeholder="5"
                 className={`w-full bg-surface-dim border rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-signal-teal outline-none transition-colors ${
                   fieldWarnings.reorder ? 'border-warning' : 'border-outline-variant'
@@ -1859,7 +1924,7 @@ export default function ProductManagementTab({
             </div>
           </div>
 
-          {/* Row 5: Expiry Date */}
+          {/* Row 5: Expiry Date & Optional Wholesale Tiers */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="product-modal-expiry" className="text-xs font-semibold text-on-surface-variant">
               Tanggal Kedaluwarsa Terdekat
@@ -1873,6 +1938,12 @@ export default function ProductManagementTab({
               disabled={saving}
             />
           </div>
+
+          <WholesaleTiersEditor
+            tiers={wholesaleTiers}
+            onChange={setWholesaleTiers}
+            onWarningsChange={setHasTierWarnings}
+          />
 
           {/* Row 6: Optional Product Thumbnail (WebP/JPEG <= 60 KB) */}
           <div className="flex flex-col gap-2 p-3.5 bg-surface-container-low rounded-xl border border-outline-variant">
@@ -2013,7 +2084,7 @@ export default function ProductManagementTab({
                     type="text"
                     inputMode="numeric"
                     value={consignmentCostShare ? Number(consignmentCostShare).toLocaleString('id-ID') : ''}
-                    onChange={e => handleNumericFieldChange('consignmentCost', e.target.value, setConsignmentCostShare, 'currency')}
+                    onChange={e => handleNumericFieldChange('consignmentCost', e.target.value, consignmentCostShare, setConsignmentCostShare, 'currency')}
                     placeholder="0"
                     required={isConsignment}
                     aria-invalid={consignmentPricingCheck.exceedsSell ? 'true' : 'false'}
@@ -2335,6 +2406,24 @@ export default function ProductManagementTab({
       items={expiringAlertItems}
       isOwner
       onClose={() => setExpiryModalOpen(false)}
+      onManageBatches={item => {
+        const match = catalogPool.find(p => p.id === item.id) ?? null;
+        if (match) setBatchesTarget(match);
+      }}
+    />
+
+    <ProductBatchesModal
+      open={Boolean(batchesTarget)}
+      productId={batchesTarget?.id ?? null}
+      productName={batchesTarget?.name}
+      productUnit={batchesTarget?.unit}
+      canAdjust
+      canSeeCost
+      onClose={() => setBatchesTarget(null)}
+      onChanged={() => {
+        void fetchProducts(searchQuery);
+      }}
+      onToast={onToast}
     />
 
     {/* Camera Barcode Scanner Modal for Admin */}

@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
            LIMIT 10000`
         );
         const tiersRes = await client.query(
-          `SELECT id, outlet_id, product_id, min_qty, tier_price, name
+          `SELECT id, outlet_id, product_id, min_qty, tier_price, name, starts_at, expires_at
            FROM warung.product_pricing_tiers
            ORDER BY product_id, min_qty ASC`
         );

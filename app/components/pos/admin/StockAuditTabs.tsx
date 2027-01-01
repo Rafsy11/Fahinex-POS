@@ -370,13 +370,22 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <input
                   id="stock-adjust-qty"
-                  type="number"
-                  step="any"
-                  min={adjustType === 'restock' || isShrinkageType ? 0 : undefined}
+                  type="text"
+                  inputMode={adjustType === 'adjustment' ? 'text' : 'numeric'}
                   placeholder={isShrinkageType ? 'Misal: 5' : adjustType === 'restock' ? 'Misal: 12' : 'Misal: -2 atau 5'}
                   value={adjustQty}
                   onChange={e => {
-                    setAdjustQty(e.target.value);
+                    const v = e.target.value;
+                    if (adjustType !== 'adjustment' && /[\u2212-]/.test(v)) {
+                      setAdjustError('Nilai tidak boleh negatif (minus) untuk tipe ini.');
+                      return;
+                    }
+                    const pattern = adjustType === 'adjustment' ? /^-?\d*(\.\d*)?$/ : /^\d*(\.\d*)?$/;
+                    if (!pattern.test(v)) {
+                      setAdjustError('Masukkan angka yang valid. Huruf atau teks tidak diterima.');
+                      return;
+                    }
+                    setAdjustQty(v);
                     setAdjustError('');
                   }}
                   className="flex-1 bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono tabular-nums focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/50"

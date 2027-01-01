@@ -152,6 +152,10 @@ pub struct PricingTierDto {
     pub tier_price: f64,
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1936,6 +1940,8 @@ mod tests {
                 min_qty: 3.0,
                 tier_price: 9000.0,
                 name: "Grosir 3+".to_string(),
+                starts_at: None,
+                expires_at: None,
             }],
             active_discount: None,
             image_version: None,

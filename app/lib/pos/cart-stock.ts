@@ -6,6 +6,34 @@ export interface PricingTier {
   min_qty: number;
   tier_price: number;
   name: string;
+  starts_at?: string | null;
+  expires_at?: string | null;
+}
+
+/**
+ * Checks whether a wholesale pricing tier is active at the given instant.
+ * Missing `starts_at` / `expires_at` values mean permanent (no bound).
+ *
+ * @param tier - Wholesale pricing tier with optional validity timestamps.
+ * @param now - Evaluation instant (defaults to current time).
+ * @returns `true` when the tier applies at `now`.
+ * @example
+ * isPricingTierActive({ starts_at: null, expires_at: null }); // true
+ */
+export function isPricingTierActive(
+  tier: { starts_at?: string | null; expires_at?: string | null },
+  now: Date = new Date()
+): boolean {
+  const nowMs = now.getTime();
+  if (tier.starts_at) {
+    const startMs = new Date(tier.starts_at).getTime();
+    if (Number.isFinite(startMs) && nowMs < startMs) return false;
+  }
+  if (tier.expires_at) {
+    const endMs = new Date(tier.expires_at).getTime();
+    if (Number.isFinite(endMs) && nowMs > endMs) return false;
+  }
+  return true;
 }
 
 export interface ProductStockSnapshot {
@@ -151,13 +179,15 @@ export function resolveProductStock(input: {
 export function getTierPrice(
   qty: number,
   basePrice: number,
-  tiers?: { min_qty: number; tier_price: number; name: string }[]
+  tiers?: { min_qty: number; tier_price: number; name: string; starts_at?: string | null; expires_at?: string | null }[],
+  now: Date = new Date()
 ): { price: number; name: string | undefined } {
   if (!tiers || tiers.length === 0) return { price: basePrice, name: undefined };
   let activePrice = basePrice;
   let activeName: string | undefined = undefined;
   let maxMinQty = -1;
   for (const tier of tiers) {
+    if (!isPricingTierActive(tier, now)) continue;
     const minQty = Number(tier.min_qty);
     if (qty >= minQty && minQty > maxMinQty) {
       maxMinQty = minQty;
@@ -182,7 +212,7 @@ export function getTierPrice(
 export function computeUnitPrice(
   qty: number,
   basePrice: number,
-  tiers?: { min_qty: number; tier_price: number; name: string }[],
+  tiers?: { min_qty: number; tier_price: number; name: string; starts_at?: string | null; expires_at?: string | null }[],
   activeDiscount?: CartItem['activeDiscount']
 ): { unitPrice: number; appliedTierName: string | undefined } {
   const { price: tierPrice, name: appliedTierName } = getTierPrice(qty, basePrice, tiers);

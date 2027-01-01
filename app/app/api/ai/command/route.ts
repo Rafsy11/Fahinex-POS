@@ -7,6 +7,7 @@ import {
   type ClosedShiftRecord,
 } from '@/lib/ai/session-inquiry';
 import { logStockChange, productFields } from '@/lib/product-write';
+import { createOrIncrementBatch, deductStockFefo } from '@/lib/products/batches';
 import { tenantQuery, withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { getStoreSettings } from '@/lib/store-settings';
 import { requireRole, resolveTenantContext } from '@/lib/rbac';
@@ -368,6 +369,20 @@ export async function POST(req: Request) {
                 : 'adjustment';
 
           await client.query(`UPDATE warung.products SET stock_qty = stock_qty + $1, updated_at = now() WHERE id = $2`, [qtyDelta, targetId]);
+          if (qtyDelta > 0) {
+            await createOrIncrementBatch(client, {
+              productId: targetId,
+              qty: qtyDelta,
+              costPrice: Number(prod.cost_price) || 0,
+              note: `Asisten AI: "${prompt}"`.slice(0, 250),
+              userId: userId || null,
+            });
+          } else if (qtyDelta < 0) {
+            await deductStockFefo(client, {
+              productId: targetId,
+              qty: Math.abs(qtyDelta),
+            });
+          }
           await client.query(
             `INSERT INTO warung.stock_movements (product_id, movement_type, qty_change, cost_price_snapshot, note, created_by)
              VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -534,6 +549,15 @@ export async function POST(req: Request) {
             ]
           );
           await logStockChange(client, inserted.rows[0].id, 0, Number(extra.stockQty || 0), userId, 'Stok awal melalui Velo');
+          if (Number(extra.stockQty || 0) > 0) {
+            await createOrIncrementBatch(client, {
+              productId: inserted.rows[0].id as string,
+              qty: Number(extra.stockQty || 0),
+              costPrice: Number(extra.costPrice || 0),
+              note: 'Stok awal melalui Velo',
+              userId: userId || null,
+            });
+          }
           return inserted.rows[0].id as string;
         });
 

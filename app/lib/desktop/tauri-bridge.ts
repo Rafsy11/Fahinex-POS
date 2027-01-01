@@ -369,6 +369,8 @@ export interface PricingTierDto {
   min_qty: number;
   tier_price: number;
   name: string;
+  starts_at?: string | null;
+  expires_at?: string | null;
 }
 
 export interface ProductDiscountDto {

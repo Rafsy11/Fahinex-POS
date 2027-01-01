@@ -1,9 +1,11 @@
 import { beginTransaction } from '@/lib/transaction';
 import { logStockChange } from '@/lib/product-write';
+import { createOrIncrementBatch } from '@/lib/products/batches';
+import { replaceProductPricingTiers, validatePricingTiersArray } from '@/lib/products/pricing-tiers';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { z } from 'zod';
-import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
+import { KASIR_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
@@ -20,10 +22,17 @@ const quickAddSchema = z.object({
     .max(50)
     .optional()
     .transform(v => (v && v.length > 0 ? v : 'Lainnya')),
+  nearest_expiry_date: z
+    .string()
+    .trim()
+    .nullable()
+    .optional()
+    .transform(v => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)),
+  pricing_tiers: z.unknown().optional(),
 });
 
 export async function POST(request: NextRequest) {
-  const forbidden = requireRole(request, POS_OPERATOR_ROLES);
+  const forbidden = requireRole(request, KASIR_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(request);
@@ -45,7 +54,14 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const { barcode, name, sell_price, cost_price, stock_qty, category } = parsed.data;
+    const { barcode, name, sell_price, cost_price, stock_qty, category, nearest_expiry_date, pricing_tiers } = parsed.data;
+    let validatedTiers: ReturnType<typeof validatePricingTiersArray> | null = null;
+    if (pricing_tiers !== undefined && pricing_tiers !== null) {
+      validatedTiers = validatePricingTiersArray(pricing_tiers);
+      if (!validatedTiers.ok) {
+        return apiError('validation_error', validatedTiers.error, 400);
+      }
+    }
 
     const client = await db.connect();
     let inTx = false;
@@ -81,6 +97,19 @@ export async function POST(request: NextRequest) {
           [name, sell_price, category, prod.id, cost_price, stock_qty]
         );
         await logStockChange(client, rows[0].id, Number(existing[0].stock_qty), Number(rows[0].stock_qty), userId || null, 'Stok awal / reaktivasi');
+        if (stock_qty > 0) {
+          await createOrIncrementBatch(client, {
+            productId: rows[0].id,
+            qty: stock_qty,
+            expiryDate: nearest_expiry_date ?? null,
+            costPrice: cost_price,
+            note: 'Stok awal tambah cepat (reaktivasi)',
+            userId: userId || null,
+          });
+        }
+        if (validatedTiers && validatedTiers.ok) {
+          await replaceProductPricingTiers(client, rows[0].id, validatedTiers.tiers);
+        }
         await client.query('COMMIT');
         inTx = false;
 
@@ -116,6 +145,19 @@ export async function POST(request: NextRequest) {
       );
 
       await logStockChange(client, rows[0].id, 0, Number(rows[0].stock_qty), userId || null, 'Stok awal / reaktivasi');
+      if (stock_qty > 0) {
+        await createOrIncrementBatch(client, {
+          productId: rows[0].id,
+          qty: stock_qty,
+          expiryDate: nearest_expiry_date ?? null,
+          costPrice: cost_price,
+          note: 'Stok awal tambah cepat',
+          userId: userId || null,
+        });
+      }
+      if (validatedTiers && validatedTiers.ok) {
+        await replaceProductPricingTiers(client, rows[0].id, validatedTiers.tiers);
+      }
       await client.query('COMMIT');
       inTx = false;
 

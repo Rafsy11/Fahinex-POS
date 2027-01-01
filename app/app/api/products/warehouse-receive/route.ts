@@ -12,6 +12,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
 import { validateProofImageDataUrl } from '@/lib/pos/validate-proof-image';
+import { createOrIncrementBatch } from '@/lib/products/batches';
 
 const DEFAULT_REORDER_THRESHOLD = 5;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -51,6 +52,7 @@ const warehouseReceiveSchema = z.object({
   sell_price: z.number().finite().min(0).max(1e9).optional().default(0),
   cost_price: z.number().finite().min(0).max(1e9).optional().default(0),
   note: z.string().trim().max(200).optional().default(''),
+  batch_code: z.string().trim().max(64).optional(),
   proofImageData: z.string().optional(),
   proof_image_data: z.string().optional(),
 });
@@ -94,6 +96,7 @@ export async function POST(request: NextRequest) {
       sell_price,
       cost_price,
       note,
+      batch_code,
       proofImageData,
       proof_image_data,
     } = parsed.data;
@@ -185,6 +188,16 @@ export async function POST(request: NextRequest) {
         ]
       );
       const stockMovementId = movRes.rows[0]?.id ?? null;
+
+      await createOrIncrementBatch(client, {
+        productId: String(productRow.id),
+        qty: stock_qty,
+        expiryDate: nearest_expiry_date,
+        costPrice: effectiveCostPrice,
+        batchCode: batch_code,
+        note: note || 'Barang baru diterima oleh Gudang',
+        userId: userId || null,
+      });
 
       let actorName =
         userRole === 'owner' ? 'Pemilik' : userRole === 'admin' ? 'Admin Toko' : 'Staf Gudang';

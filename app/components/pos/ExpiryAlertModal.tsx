@@ -7,6 +7,9 @@ import { normalizeCategoryDisplay } from '@/lib/pos/product-input-validation';
 
 export interface ExpiringProductItem {
   id: string;
+  batch_id?: string | null;
+  batch_code?: string | null;
+  active_batch_count?: number | null;
   barcode: string;
   name: string;
   category?: string | null;
@@ -29,6 +32,8 @@ export interface ExpiryAlertModalProps {
   onDismissForToday?: () => void;
   /** Optional owner shortcut to open the Admin Product Management view */
   onManageProducts?: () => void;
+  /** Optional handler to open the FEFO batch modal for a specific expiring product */
+  onManageBatches?: (item: ExpiringProductItem) => void;
 }
 
 function formatExpiryDateId(rawDate: string): string {
@@ -69,6 +74,7 @@ export default function ExpiryAlertModal({
   onClose,
   onDismissForToday,
   onManageProducts,
+  onManageBatches,
 }: ExpiryAlertModalProps) {
   const { expiredCount, soonCount, sortedItems } = useMemo(() => {
     const normalized = items.map(item => ({
@@ -174,7 +180,7 @@ export default function ExpiryAlertModal({
 
               return (
                 <div
-                  key={item.id}
+                  key={item.batch_id || `${item.id}-${item.nearest_expiry_date}`}
                   className="px-3.5 py-3 flex items-start justify-between gap-3 bg-surface-container-lowest/60"
                 >
                   <div className="min-w-0 flex-1">
@@ -183,6 +189,14 @@ export default function ExpiryAlertModal({
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-xs text-on-surface-variant">
                       <span className="font-mono">{item.barcode}</span>
+                      {item.batch_code && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-accent-text font-semibold">
+                            Batch: {item.batch_code}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="max-w-[10rem] truncate inline-block align-bottom" title={normalizeCategoryDisplay(item.category)}>
                         {normalizeCategoryDisplay(item.category)}
@@ -206,6 +220,18 @@ export default function ExpiryAlertModal({
                     <div className="text-[11px] text-on-surface-variant font-mono tabular-nums">
                       {formatExpiryDateId(item.nearest_expiry_date)}
                     </div>
+                    {onManageBatches && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onManageBatches(item);
+                        }}
+                        className="text-[11px] font-semibold text-accent-text hover:underline cursor-pointer"
+                      >
+                        Lihat Batch
+                      </button>
+                    )}
                   </div>
                 </div>
               );

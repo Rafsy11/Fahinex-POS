@@ -8,6 +8,7 @@ import { SkeletonTableRows } from '@/components/ui/Skeleton';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { jakartaDate } from '@/lib/date';
 import { extractApiError } from '@/lib/api/client';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import {
   OPEX_CATEGORIES,
   formatOpexCategoryLabel,
@@ -545,7 +546,14 @@ export default function OperationalExpensesTab({ onToast }: OperationalExpensesT
                     ? Number(amountRaw.replace(/[^0-9]/g, '') || 0).toLocaleString('id-ID')
                     : ''
                 }
-                onChange={e => setAmountRaw(e.target.value.replace(/[^0-9]/g, ''))}
+                onChange={e => {
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: 'currency',
+                    previousValue: amountRaw,
+                  });
+                  setAmountRaw(res.digits);
+                  if (res.warning) onToast(res.warning, 'info');
+                }}
                 placeholder="Contoh: 150.000"
                 className="w-full bg-surface-dim border border-outline-variant rounded-lg pl-9 pr-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none"
               />

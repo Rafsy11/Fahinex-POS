@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
+  AlertTriangle,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -27,6 +28,10 @@ import {
 import CatalogProductCard from '@/components/pos/CatalogProductCard';
 import ModalDialog from '@/components/ui/ModalDialog';
 import CategoryCombobox from '@/components/ui/CategoryCombobox';
+import WholesaleTiersEditor, {
+  serializeDraftTiers,
+  type DraftWholesaleTier,
+} from '@/components/pos/WholesaleTiersEditor';
 import { extractApiError } from '@/lib/api/client';
 import {
   mergeCategoryOptions,
@@ -95,12 +100,18 @@ export default function CatalogPosView({
   const [manualPriceStr, setManualPriceStr] = useState('');
   const [manualQtyStr, setManualQtyStr] = useState('1');
   const [manualError, setManualError] = useState('');
+  const [manualPriceWarning, setManualPriceWarning] = useState<string | null>(null);
+  const [manualQtyWarning, setManualQtyWarning] = useState<string | null>(null);
   const [submittingManual, setSubmittingManual] = useState(false);
   const [saveToCatalog, setSaveToCatalog] = useState(false);
   const [catalogBarcode, setCatalogBarcode] = useState('');
   const [catalogCategory, setCatalogCategory] = useState('Umum');
   const [catalogCostStr, setCatalogCostStr] = useState('');
   const [catalogStockStr, setCatalogStockStr] = useState('10');
+  const [catalogCostWarning, setCatalogCostWarning] = useState<string | null>(null);
+  const [catalogStockWarning, setCatalogStockWarning] = useState<string | null>(null);
+  const [catalogDraftTiers, setCatalogDraftTiers] = useState<DraftWholesaleTier[]>([]);
+  const [catalogTierHasWarnings, setCatalogTierHasWarnings] = useState(false);
 
   const categoryOptions = useMemo(
     () => mergeCategoryOptions(getAllCachedProducts(), [catalogCategory]),
@@ -112,11 +123,17 @@ export default function CatalogPosView({
     setManualPriceStr('');
     setManualQtyStr('1');
     setManualError('');
+    setManualPriceWarning(null);
+    setManualQtyWarning(null);
     setSaveToCatalog(false);
     setCatalogBarcode('');
     setCatalogCategory('Umum');
     setCatalogCostStr('');
     setCatalogStockStr('10');
+    setCatalogCostWarning(null);
+    setCatalogStockWarning(null);
+    setCatalogDraftTiers([]);
+    setCatalogTierHasWarnings(false);
   }, []);
 
   useEffect(() => {
@@ -261,6 +278,15 @@ export default function CatalogPosView({
         setManualError(`Stok awal harus bilangan bulat minimal ${qty} (sesuai qty keranjang).`);
         return;
       }
+      if (catalogTierHasWarnings) {
+        setManualError('Perbaiki peringatan input pada skema harga grosir terlebih dahulu.');
+        return;
+      }
+      const serializedTiers = serializeDraftTiers(catalogDraftTiers);
+      if (!serializedTiers.ok) {
+        setManualError(serializedTiers.error);
+        return;
+      }
       const costPrice = catalogCostStr ? parseInt(catalogCostStr, 10) || 0 : 0;
       const generatedSku =
         catalogBarcode.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
@@ -277,6 +303,9 @@ export default function CatalogPosView({
             cost_price: costPrice,
             stock_qty: stockQty,
             category: catalogCategory.trim() || 'Umum',
+            ...(serializedTiers.payload.length > 0
+              ? { pricing_tiers: serializedTiers.payload }
+              : {}),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -739,13 +768,25 @@ export default function CatalogPosView({
                 inputMode="numeric"
                 value={manualPriceStr ? Number(manualPriceStr).toLocaleString('id-ID') : ''}
                 onChange={e => {
-                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency' });
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: 'currency',
+                    previousValue: manualPriceStr,
+                  });
                   setManualPriceStr(res.digits);
+                  setManualPriceWarning(res.warning);
                   setManualError('');
                 }}
                 placeholder="5.000"
-                className="min-h-[42px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none"
+                className={`min-h-[42px] bg-surface-dim border rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none ${
+                  manualPriceWarning ? 'border-warning' : 'border-outline-variant'
+                }`}
               />
+              {manualPriceWarning && (
+                <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                  <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{manualPriceWarning}</span>
+                </p>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <label htmlFor="catalog-manual-qty" className="text-xs font-semibold text-on-surface">
@@ -757,13 +798,25 @@ export default function CatalogPosView({
                 inputMode="numeric"
                 value={manualQtyStr}
                 onChange={e => {
-                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: 'quantity',
+                    previousValue: manualQtyStr,
+                  });
                   setManualQtyStr(res.digits);
+                  setManualQtyWarning(res.warning);
                   setManualError('');
                 }}
                 placeholder="1"
-                className="min-h-[42px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none"
+                className={`min-h-[42px] bg-surface-dim border rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none ${
+                  manualQtyWarning ? 'border-warning' : 'border-outline-variant'
+                }`}
               />
+              {manualQtyWarning && (
+                <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                  <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{manualQtyWarning}</span>
+                </p>
+              )}
             </div>
           </div>
           <div className="flex flex-col gap-2.5 rounded-xl bg-surface-container-low border border-outline-variant p-3">
@@ -840,13 +893,25 @@ export default function CatalogPosView({
                     inputMode="numeric"
                     value={catalogCostStr ? Number(catalogCostStr).toLocaleString('id-ID') : ''}
                     onChange={e => {
-                      const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency' });
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'currency',
+                        previousValue: catalogCostStr,
+                      });
                       setCatalogCostStr(res.digits);
+                      setCatalogCostWarning(res.warning);
                     }}
                     placeholder="0"
                     disabled={submittingManual}
-                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                    className={`bg-surface-dim border rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none ${
+                      catalogCostWarning ? 'border-warning' : 'border-outline-variant'
+                    }`}
                   />
+                  {catalogCostWarning && (
+                    <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                      <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{catalogCostWarning}</span>
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="catalog-manual-stock" className="text-[11px] font-semibold text-on-surface-variant">
@@ -859,13 +924,33 @@ export default function CatalogPosView({
                     required={saveToCatalog}
                     value={catalogStockStr ? Number(catalogStockStr).toLocaleString('id-ID') : ''}
                     onChange={e => {
-                      const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'quantity',
+                        previousValue: catalogStockStr,
+                      });
                       setCatalogStockStr(res.digits);
+                      setCatalogStockWarning(res.warning);
                       setManualError('');
                     }}
                     placeholder="10"
                     disabled={submittingManual}
-                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono font-semibold text-on-surface focus:border-primary outline-none"
+                    className={`bg-surface-dim border rounded-lg px-2.5 py-2 text-xs font-mono font-semibold text-on-surface focus:border-primary outline-none ${
+                      catalogStockWarning ? 'border-warning' : 'border-outline-variant'
+                    }`}
+                  />
+                  {catalogStockWarning && (
+                    <p role="status" className="text-[11px] text-warning flex items-start gap-1 leading-snug">
+                      <AlertTriangle size={11} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{catalogStockWarning}</span>
+                    </p>
+                  )}
+                </div>
+                <div className="sm:col-span-2 pt-1">
+                  <WholesaleTiersEditor
+                    tiers={catalogDraftTiers}
+                    onChange={setCatalogDraftTiers}
+                    onWarningsChange={setCatalogTierHasWarnings}
+                    label="Harga Grosir & Masa Berlaku (Opsional)"
                   />
                 </div>
               </div>
