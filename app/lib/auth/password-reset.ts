@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import { renderPasswordResetEmail } from '@/lib/email/templates';
 
 export const RESET_TOKEN_TTL_MINUTES = 15;
 const RESET_TOKEN_BYTES = 32;
@@ -6,6 +7,7 @@ const MS_PER_MINUTE = 60 * 1000;
 const RESEND_API_URL = 'https://api.resend.com/emails';
 const EMAIL_REQUEST_TIMEOUT_MS = 8_000;
 const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000';
+const DEFAULT_SUPPORT_EMAIL = 'support@fahinex.com';
 
 export type ResetTokenRequester = 'self' | 'platform_admin';
 
@@ -38,15 +40,6 @@ export interface SendResetEmailParams {
 export interface SendResetEmailResult {
   sent: boolean;
   provider: 'resend' | 'none';
-}
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function stripTrailingSlashes(value: string): string {
@@ -207,9 +200,22 @@ export async function sendResetEmailIfConfigured(
     return { sent: false, provider: 'none' };
   }
 
-  const safeName = escapeHtml(params.fullName.trim() || 'Pengguna Fahinex');
-  const safeHref = escapeHtml(parsedResetUrl.toString());
-  const plainUrl = parsedResetUrl.toString();
+  const supportEmail =
+    process.env.SUPPORT_EMAIL?.trim() ||
+    process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() ||
+    DEFAULT_SUPPORT_EMAIL;
+
+  let rendered: ReturnType<typeof renderPasswordResetEmail>;
+  try {
+    rendered = renderPasswordResetEmail({
+      fullName: params.fullName,
+      resetUrl: parsedResetUrl.toString(),
+      ttlMinutes: RESET_TOKEN_TTL_MINUTES,
+      supportEmail,
+    });
+  } catch {
+    return { sent: false, provider: 'none' };
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), EMAIL_REQUEST_TIMEOUT_MS);
@@ -224,24 +230,10 @@ export async function sendResetEmailIfConfigured(
       body: JSON.stringify({
         from,
         to: [to],
-        subject: 'Reset Password Akun Fahinex POS',
-        text: [
-          `Halo ${params.fullName.trim() || 'Pengguna Fahinex'},`,
-          '',
-          `Kami menerima permintaan untuk mengatur ulang password akun Fahinex POS Anda.`,
-          `Buka tautan berikut (berlaku ${RESET_TOKEN_TTL_MINUTES} menit):`,
-          plainUrl,
-          '',
-          'Jika Anda tidak meminta reset password, abaikan email ini.',
-        ].join('\n'),
-        html: [
-          `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#0f172a;">`,
-          `<h2 style="margin:0 0 12px;font-size:20px;">Reset Password Fahinex POS</h2>`,
-          `<p style="margin:0 0 16px;font-size:14px;line-height:1.5;">Halo ${safeName}, kami menerima permintaan untuk mengatur ulang password akun Anda. Tautan ini berlaku selama <strong>${RESET_TOKEN_TTL_MINUTES} menit</strong>.</p>`,
-          `<p style="margin:0 0 20px;"><a href="${safeHref}" style="display:inline-block;padding:12px 20px;background:#0f766e;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Atur Ulang Password</a></p>`,
-          `<p style="margin:0;font-size:12px;line-height:1.5;color:#475569;">Jika Anda tidak meminta reset password, abaikan email ini. Password lama Anda tetap aman.</p>`,
-          `</div>`,
-        ].join(''),
+        reply_to: supportEmail,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
       }),
       signal: controller.signal,
     });

@@ -6,6 +6,7 @@ import { withTenantRead } from '@/lib/transaction';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
+import { renderSupportReportEmail, type SupportEmailCategory } from '@/lib/email/templates';
 
 const RESEND_API_URL = 'https://api.resend.com/emails';
 const EMAIL_REQUEST_TIMEOUT_MS = 8_000;
@@ -35,15 +36,6 @@ const supportReportSchema = z.object({
   page_context: z.string().trim().max(200).optional().default(''),
 });
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function generateTicketRef(now: Date = new Date()): string {
   const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
   const randPart = crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -52,6 +44,7 @@ function generateTicketRef(now: Date = new Date()): string {
 
 async function sendSupportEmailIfConfigured(params: {
   ticketRef: string;
+  category: SupportEmailCategory;
   categoryLabel: string;
   subject: string;
   message: string;
@@ -77,17 +70,21 @@ async function sendSupportEmailIfConfigured(params: {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), EMAIL_REQUEST_TIMEOUT_MS);
 
-  const plainLines = [
-    `Tiket: ${params.ticketRef}`,
-    `Kategori: ${params.categoryLabel}`,
-    `Toko / Cabang: ${params.storeName} (${params.outletName})`,
-    `Tenant ID: ${params.tenantId}`,
-    `Pengirim: ${params.userName} [${params.userRole}]`,
-    params.contactEmail ? `Email Balasan: ${params.contactEmail}` : null,
-    params.pageContext ? `Halaman: ${params.pageContext}` : null,
-    '',
-    params.message,
-  ].filter((line): line is string => line !== null);
+  const rendered = renderSupportReportEmail({
+    ticketRef: params.ticketRef,
+    category: params.category,
+    categoryLabel: params.categoryLabel,
+    subject: params.subject,
+    message: params.message,
+    contactEmail: params.contactEmail,
+    pageContext: params.pageContext,
+    storeName: params.storeName,
+    outletName: params.outletName,
+    userName: params.userName,
+    userRole: params.userRole,
+    tenantId: params.tenantId,
+    supportEmail: to,
+  });
 
   try {
     const response = await fetch(RESEND_API_URL, {
@@ -100,24 +97,9 @@ async function sendSupportEmailIfConfigured(params: {
         from,
         to: [to],
         ...(params.contactEmail ? { reply_to: params.contactEmail } : {}),
-        subject: `[${params.ticketRef}] ${params.categoryLabel}: ${params.subject}`,
-        text: plainLines.join('\n'),
-        html: [
-          `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;">`,
-          `<h2 style="margin:0 0 12px;font-size:18px;">Laporan Dukungan ${escapeHtml(params.ticketRef)}</h2>`,
-          `<p style="margin:0 0 6px;font-size:13px;"><strong>Kategori:</strong> ${escapeHtml(params.categoryLabel)}</p>`,
-          `<p style="margin:0 0 6px;font-size:13px;"><strong>Toko / Cabang:</strong> ${escapeHtml(params.storeName)} (${escapeHtml(params.outletName)})</p>`,
-          `<p style="margin:0 0 6px;font-size:13px;"><strong>Pengirim:</strong> ${escapeHtml(params.userName)} (${escapeHtml(params.userRole)})</p>`,
-          params.contactEmail
-            ? `<p style="margin:0 0 6px;font-size:13px;"><strong>Email Balasan:</strong> ${escapeHtml(params.contactEmail)}</p>`
-            : '',
-          params.pageContext
-            ? `<p style="margin:0 0 12px;font-size:13px;"><strong>Konteks:</strong> ${escapeHtml(params.pageContext)}</p>`
-            : '',
-          `<hr style="border:none;border-top:1px solid #e2e8f0;margin:16px 0;" />`,
-          `<p style="margin:0;white-space:pre-wrap;font-size:14px;line-height:1.6;">${escapeHtml(params.message)}</p>`,
-          `</div>`,
-        ].join(''),
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
       }),
       signal: controller.signal,
     });
@@ -190,6 +172,7 @@ export async function POST(req: Request) {
 
     const emailSent = await sendSupportEmailIfConfigured({
       ticketRef,
+      category,
       categoryLabel,
       subject,
       message,
