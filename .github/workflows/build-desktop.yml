@@ -144,15 +144,35 @@ jobs:
             echo "key_path=$APPLE_API_KEY_PATH" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Prepare build-time updater endpoints (if configured)
+      - name: Prepare build-time updater config and endpoints (if configured)
         if: steps.signing.outputs.updater == 'true'
         shell: bash
         env:
           FAHINEX_UPDATER_ENDPOINTS: ${{ secrets['FAHINEX_UPDATER_ENDPOINTS'] || vars['FAHINEX_UPDATER_ENDPOINTS'] }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars['TAURI_SIGNING_PUBLIC_KEY'] || secrets['TAURI_SIGNING_PUBLIC_KEY'] }}
         run: |
+          set -Eeuo pipefail
+          if [ -z "${TAURI_SIGNING_PUBLIC_KEY// }" ]; then
+            echo "TAURI_SIGNING_PUBLIC_KEY wajib diisi saat TAURI_SIGNING_PRIVATE_KEY aktif." >&2
+            exit 1
+          fi
           if [ -n "$FAHINEX_UPDATER_ENDPOINTS" ]; then
             echo "FAHINEX_UPDATER_ENDPOINTS=$FAHINEX_UPDATER_ENDPOINTS" >> "$GITHUB_ENV"
           fi
+          node -e '
+            const fs = require("node:fs");
+            const pubkey = (process.env.TAURI_SIGNING_PUBLIC_KEY || "").trim();
+            const endpoints = (process.env.FAHINEX_UPDATER_ENDPOINTS || "")
+              .split(/[\r\n,]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const config = {
+              $schema: "https://schema.tauri.app/config/2",
+              bundle: { createUpdaterArtifacts: true },
+              plugins: { updater: { pubkey, endpoints } },
+            };
+            fs.writeFileSync("desktop/src-tauri/tauri.updater.ci.conf.json", JSON.stringify(config, null, 2) + "\n");
+          '
 
       - name: Build Tauri desktop bundle (signed updater)
         if: steps.signing.outputs.updater == 'true'
@@ -174,7 +194,7 @@ jobs:
         with:
           projectPath: desktop
           updaterJsonPreferNsis: true
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.conf.json
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.ci.conf.json
 
       - name: Build Tauri desktop bundle (standard without updater artifacts)
         if: steps.signing.outputs.updater != 'true'
