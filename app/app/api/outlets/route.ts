@@ -7,23 +7,26 @@ import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { getPlanLimits } from '@/lib/saas/plans';
 
 const OUTLET_SELECT_FIELDS = `
-  id,
-  tenant_id,
-  name,
-  subtitle,
-  address,
-  phone,
-  print_mode,
-  receipt_paper_width,
-  auto_print_receipt,
-  split_payment_enabled,
-  transfer_payment_enabled,
-  session_duration_hours,
-  remember_me_enabled,
-  is_default,
-  is_active,
-  created_at,
-  updated_at
+  o.id,
+  o.tenant_id,
+  o.name,
+  o.subtitle,
+  o.address,
+  o.phone,
+  o.print_mode,
+  o.receipt_paper_width,
+  o.auto_print_receipt,
+  o.split_payment_enabled,
+  o.transfer_payment_enabled,
+  o.session_duration_hours,
+  o.remember_me_enabled,
+  o.is_default,
+  o.is_active,
+  o.created_at,
+  o.updated_at,
+  (SELECT COUNT(*)::int FROM warung.products p WHERE p.outlet_id = o.id AND p.is_active = true) AS product_count,
+  (SELECT COUNT(*)::int FROM warung.sales s WHERE s.outlet_id = o.id) AS sales_count,
+  (SELECT COUNT(*)::int FROM core.tenant_memberships m WHERE m.tenant_id = o.tenant_id AND m.outlet_id = o.id AND m.role <> 'owner') AS staff_count
 `;
 
 /**
@@ -41,9 +44,9 @@ export async function GET(req: NextRequest) {
       if (userRole === 'owner') {
         const res = await client.query(
           `SELECT ${OUTLET_SELECT_FIELDS}
-           FROM core.outlets
-           ${includeInactive ? '' : 'WHERE is_active = true'}
-           ORDER BY is_default DESC, created_at ASC`
+           FROM core.outlets o
+           ${includeInactive ? '' : 'WHERE o.is_active = true'}
+           ORDER BY o.is_default DESC, o.created_at ASC`
         );
         return res.rows;
       }
@@ -58,9 +61,9 @@ export async function GET(req: NextRequest) {
       const pinnedOutletId = memRes.rows[0]?.outlet_id ?? null;
       const res = await client.query(
         `SELECT ${OUTLET_SELECT_FIELDS}
-         FROM core.outlets
-         WHERE is_active = true AND ($1::uuid IS NULL OR id = $1)
-         ORDER BY is_default DESC, created_at ASC`,
+         FROM core.outlets o
+         WHERE o.is_active = true AND ($1::uuid IS NULL OR o.id = $1)
+         ORDER BY o.is_default DESC, o.created_at ASC`,
         [pinnedOutletId]
       );
       return res.rows;
@@ -137,7 +140,24 @@ export async function POST(req: NextRequest) {
            is_active
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, true)
-         RETURNING ${OUTLET_SELECT_FIELDS}`,
+         RETURNING
+           id,
+           tenant_id,
+           name,
+           subtitle,
+           address,
+           phone,
+           print_mode,
+           receipt_paper_width,
+           auto_print_receipt,
+           split_payment_enabled,
+           transfer_payment_enabled,
+           session_duration_hours,
+           remember_me_enabled,
+           is_default,
+           is_active,
+           created_at,
+           updated_at`,
         [
           tenantContext.tenantId,
           data.name,

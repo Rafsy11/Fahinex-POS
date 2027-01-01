@@ -69,6 +69,7 @@ export const updateOutletSchema = z.object({
   address: z.string().trim().max(300).optional(),
   phone: z.string().trim().max(40).optional(),
   is_active: z.boolean().optional(),
+  is_default: z.boolean().optional(),
 }).refine(
   data => Object.values(data).some(v => v !== undefined),
   { message: 'Sertakan minimal satu perubahan cabang.' }

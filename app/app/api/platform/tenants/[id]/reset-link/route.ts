@@ -97,7 +97,7 @@ export async function POST(
   } catch (err) {
     console.error('Platform reset link error:', err instanceof Error ? err.message : err);
     return NextResponse.json(
-      { error: { code: 'db_error', message: 'Gagal membuat tautan reset owner.' } },
+      { error: { code: 'db_error', message: 'Gagal membuat tautan reset password owner.' } },
       { status: 500 }
     );
   }

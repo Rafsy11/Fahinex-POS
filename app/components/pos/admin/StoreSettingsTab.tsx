@@ -54,11 +54,16 @@ import ModalDialog from '@/components/ui/ModalDialog';
 import SupportContactModal from '@/components/pos/SupportContactModal';
 import { clearProductCache } from '@/lib/cache/product-cache';
 import {
+  DEFAULT_SHIFT_EARLY_CLOSE_MINUTES,
   MAX_QRIS_IMAGE_DATA_LENGTH,
+  MAX_SHIFT_EARLY_CLOSE_MINUTES,
+  MAX_SHIFT_MIN_DURATION_MINUTES,
   MAX_STORE_SESSION_HOURS,
   MIN_STORE_SESSION_HOURS,
   SESSION_DURATION_PRESET_HOURS,
   STORE_SETTINGS_LIMITS,
+  VALID_IDLE_LOCK_MINUTES,
+  type IdleLockMinutes,
   type PosLayoutMode,
   type PrintMode,
   type ReceiptPaperWidth,
@@ -271,6 +276,7 @@ export default function StoreSettingsTab({
   const { settings, loading, updateSettings } = useStoreSettings();
   const qrisFileRef = useRef<HTMLInputElement>(null);
 
+  const [tenantName, setTenantName] = useState(settings.tenant_name);
   const [storeName, setStoreName] = useState(settings.store_name);
   const [storeSubtitle, setStoreSubtitle] = useState(settings.store_subtitle);
   const [storeAddress, setStoreAddress] = useState(settings.store_address);
@@ -286,6 +292,14 @@ export default function StoreSettingsTab({
   const [transferPaymentEnabled, setTransferPaymentEnabled] = useState(settings.transfer_payment_enabled);
   const [sessionDurationHours, setSessionDurationHours] = useState<number>(settings.session_duration_hours);
   const [rememberMeEnabled, setRememberMeEnabled] = useState<boolean>(settings.remember_me_enabled);
+  const [shiftClosingTime, setShiftClosingTime] = useState<string>(settings.shift_closing_time ?? '');
+  const [shiftEarlyCloseThresholdMinutes, setShiftEarlyCloseThresholdMinutes] = useState<string>(
+    String(settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
+  );
+  const [shiftMinDurationMinutes, setShiftMinDurationMinutes] = useState<string>(
+    String(settings.shift_min_duration_minutes ?? 0)
+  );
+  const [idleLockMinutes, setIdleLockMinutes] = useState<IdleLockMinutes>(settings.idle_lock_minutes ?? 0);
   const [taxEnabled, setTaxEnabled] = useState<boolean>(settings.tax_enabled);
   const [taxLabel, setTaxLabel] = useState<string>(settings.tax_label || DEFAULT_TAX_LABEL);
   const [taxRatePct, setTaxRatePct] = useState<string>(String(settings.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT));
@@ -333,6 +347,10 @@ export default function StoreSettingsTab({
   const [newOutletPhone, setNewOutletPhone] = useState('');
   const [creatingOutlet, setCreatingOutlet] = useState(false);
   const [togglingOutletId, setTogglingOutletId] = useState<string | null>(null);
+  const [settingDefaultOutletId, setSettingDefaultOutletId] = useState<string | null>(null);
+  const [deleteOutletTarget, setDeleteOutletTarget] = useState<OutletSummary | null>(null);
+  const [deleteOutletConfirmName, setDeleteOutletConfirmName] = useState('');
+  const [deletingOutlet, setDeletingOutlet] = useState(false);
 
   // Tenant data export & close-account state
   const [exportingData, setExportingData] = useState(false);
@@ -478,6 +496,67 @@ export default function StoreSettingsTab({
     }
   };
 
+  const handleSetDefaultOutlet = async (target: OutletSummary) => {
+    setSettingDefaultOutletId(target.id);
+    try {
+      const res = await fetch(`/api/outlets/${target.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_default: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(
+          extractHttpResponseError(res, data, 'Gagal mengubah cabang utama.').message,
+          'error'
+        );
+        return;
+      }
+      onToast(`"${target.name}" sekarang ditetapkan sebagai cabang utama.`, 'success');
+      void fetchOutlets();
+      onOutletsChanged?.();
+    } catch {
+      onToast('Koneksi bermasalah saat menetapkan cabang utama.', 'error');
+    } finally {
+      setSettingDefaultOutletId(null);
+    }
+  };
+
+  const handleDeleteOutlet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteOutletTarget) return;
+    if (deleteOutletConfirmName.trim().toLowerCase() !== deleteOutletTarget.name.trim().toLowerCase()) {
+      onToast(`Ketik nama cabang "${deleteOutletTarget.name}" secara tepat.`, 'error');
+      return;
+    }
+    setDeletingOutlet(true);
+    try {
+      const res = await fetch(`/api/outlets/${deleteOutletTarget.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmName: deleteOutletConfirmName.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(
+          extractHttpResponseError(res, data, 'Gagal menghapus cabang.').message,
+          'error'
+        );
+        return;
+      }
+      const deletedName = deleteOutletTarget.name;
+      setDeleteOutletTarget(null);
+      setDeleteOutletConfirmName('');
+      onToast(`Cabang "${deletedName}" berhasil dihapus permanen.`, 'success');
+      void fetchOutlets();
+      onOutletsChanged?.();
+    } catch {
+      onToast('Koneksi bermasalah saat menghapus cabang.', 'error');
+    } finally {
+      setDeletingOutlet(false);
+    }
+  };
+
   const handleExportTenantData = async () => {
     setExportingData(true);
     try {
@@ -548,6 +627,7 @@ export default function StoreSettingsTab({
   };
 
   useDeferredEffect(() => {
+    setTenantName(settings.tenant_name);
     setStoreName(settings.store_name);
     setStoreSubtitle(settings.store_subtitle);
     setStoreAddress(settings.store_address);
@@ -563,6 +643,12 @@ export default function StoreSettingsTab({
     setTransferPaymentEnabled(settings.transfer_payment_enabled);
     setSessionDurationHours(settings.session_duration_hours);
     setRememberMeEnabled(settings.remember_me_enabled);
+    setShiftClosingTime(settings.shift_closing_time ?? '');
+    setShiftEarlyCloseThresholdMinutes(
+      String(settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
+    );
+    setShiftMinDurationMinutes(String(settings.shift_min_duration_minutes ?? 0));
+    setIdleLockMinutes(settings.idle_lock_minutes ?? 0);
     setTaxEnabled(settings.tax_enabled);
     setTaxLabel(settings.tax_label || DEFAULT_TAX_LABEL);
     setTaxRatePct(String(settings.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT));
@@ -904,9 +990,41 @@ export default function StoreSettingsTab({
     setFormError('');
     setSavedNotice(false);
 
+    if (tenantName.trim().length < 2) {
+      setFormError('Nama usaha / toko (utama) minimal 2 karakter.');
+      document.getElementById('settings-tenant-name')?.focus();
+      return;
+    }
+
     if (storeName.trim().length < 2) {
-      setFormError('Nama toko minimal 2 karakter.');
+      setFormError('Nama cabang aktif minimal 2 karakter.');
       document.getElementById('settings-store-name')?.focus();
+      return;
+    }
+
+    const parsedEarlyClose = shiftEarlyCloseThresholdMinutes.trim() === ''
+      ? 0
+      : Number(shiftEarlyCloseThresholdMinutes);
+    if (
+      !Number.isInteger(parsedEarlyClose) ||
+      parsedEarlyClose < 0 ||
+      parsedEarlyClose > MAX_SHIFT_EARLY_CLOSE_MINUTES
+    ) {
+      setFormError(`Toleransi tutup shift lebih awal harus bilangan bulat 0–${MAX_SHIFT_EARLY_CLOSE_MINUTES} menit.`);
+      document.getElementById('settings-shift-early-threshold')?.focus();
+      return;
+    }
+
+    const parsedMinShiftDuration = shiftMinDurationMinutes.trim() === ''
+      ? 0
+      : Number(shiftMinDurationMinutes);
+    if (
+      !Number.isInteger(parsedMinShiftDuration) ||
+      parsedMinShiftDuration < 0 ||
+      parsedMinShiftDuration > MAX_SHIFT_MIN_DURATION_MINUTES
+    ) {
+      setFormError(`Durasi minimal shift harus bilangan bulat 0–${MAX_SHIFT_MIN_DURATION_MINUTES} menit.`);
+      document.getElementById('settings-shift-min-duration')?.focus();
       return;
     }
 
@@ -956,6 +1074,7 @@ export default function StoreSettingsTab({
       }
 
       const result = await updateSettings({
+        tenant_name: tenantName.trim(),
         store_name: storeName.trim(),
         store_subtitle: storeSubtitle.trim(),
         store_address: storeAddress.trim(),
@@ -971,6 +1090,10 @@ export default function StoreSettingsTab({
         transfer_payment_enabled: transferPaymentEnabled,
         session_duration_hours: sessionDurationHours,
         remember_me_enabled: rememberMeEnabled,
+        shift_closing_time: shiftClosingTime.trim() ? shiftClosingTime.trim() : null,
+        shift_early_close_threshold_minutes: parsedEarlyClose,
+        shift_min_duration_minutes: parsedMinShiftDuration,
+        idle_lock_minutes: idleLockMinutes,
         tax_enabled: taxEnabled,
         tax_label: taxLabel.trim() || DEFAULT_TAX_LABEL,
         tax_rate_pct: Number.isFinite(parsedTaxRate) ? parsedTaxRate : settings.tax_rate_pct,
@@ -1022,6 +1145,7 @@ export default function StoreSettingsTab({
   };
 
   const isServerSettingsDirty =
+    tenantName.trim() !== settings.tenant_name ||
     storeName.trim() !== settings.store_name ||
     storeSubtitle.trim() !== settings.store_subtitle ||
     storeAddress.trim() !== settings.store_address ||
@@ -1037,6 +1161,10 @@ export default function StoreSettingsTab({
     transferPaymentEnabled !== settings.transfer_payment_enabled ||
     sessionDurationHours !== settings.session_duration_hours ||
     rememberMeEnabled !== settings.remember_me_enabled ||
+    (shiftClosingTime.trim() || null) !== (settings.shift_closing_time ?? null) ||
+    Number(shiftEarlyCloseThresholdMinutes || 0) !== (settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES) ||
+    Number(shiftMinDurationMinutes || 0) !== (settings.shift_min_duration_minutes ?? 0) ||
+    idleLockMinutes !== (settings.idle_lock_minutes ?? 0) ||
     taxEnabled !== settings.tax_enabled ||
     (taxLabel.trim() || DEFAULT_TAX_LABEL) !== (settings.tax_label || DEFAULT_TAX_LABEL) ||
     Number(taxRatePct.replace(',', '.')) !== Number(settings.tax_rate_pct) ||
@@ -1218,14 +1346,37 @@ export default function StoreSettingsTab({
             </legend>
 
             <div className="flex flex-col gap-1.5">
+              <label htmlFor="settings-tenant-name" className="text-xs font-semibold text-on-surface">
+                Nama Usaha / Toko (Utama) <span aria-hidden="true" className="text-error">*</span>
+              </label>
+              <input
+                id="settings-tenant-name"
+                name="tenant_name"
+                type="text"
+                autoComplete="organization"
+                required
+                minLength={2}
+                maxLength={STORE_SETTINGS_LIMITS.tenant_name}
+                value={tenantName}
+                onChange={e => { setTenantName(e.target.value); setFormError(''); setSavedNotice(false); }}
+                aria-describedby="settings-tenant-name-hint"
+                placeholder="Contoh: Toko Berkah Jaya"
+                className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm text-on-surface focus:border-primary outline-none transition-colors"
+                disabled={saving}
+              />
+              <span id="settings-tenant-name-hint" className="text-[0.6875rem] text-on-surface-variant">
+                Tersinkron ke identitas usaha &amp; Platform Admin.
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
               <label htmlFor="settings-store-name" className="text-xs font-semibold text-on-surface">
-                Nama Toko / Usaha <span aria-hidden="true" className="text-error">*</span>
+                Nama Cabang Aktif <span aria-hidden="true" className="text-error">*</span>
               </label>
               <input
                 id="settings-store-name"
                 name="store_name"
                 type="text"
-                autoComplete="organization"
                 required
                 minLength={2}
                 maxLength={STORE_SETTINGS_LIMITS.store_name}
@@ -1233,12 +1384,12 @@ export default function StoreSettingsTab({
                 onChange={e => { setStoreName(e.target.value); setFormError(''); setSavedNotice(false); }}
                 aria-invalid={formError ? 'true' : undefined}
                 aria-describedby="settings-store-name-hint"
-                placeholder="Contoh: Toko Berkah Jaya, Kopi Senja"
+                placeholder="Contoh: Cabang Sudirman, Outlet Pusat"
                 className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm text-on-surface focus:border-primary outline-none transition-colors"
                 disabled={saving}
               />
               <span id="settings-store-name-hint" className="text-[0.6875rem] text-on-surface-variant">
-                Tampil di header aplikasi, halaman login, struk belanja, dan ekspor laporan Excel.
+                Tampil di header cabang aktif, struk belanja, dan ekspor laporan Excel cabang ini.
               </span>
             </div>
 
@@ -1652,13 +1803,21 @@ export default function StoreSettingsTab({
                     <input
                       id="settings-loyalty-target"
                       name="loyalty_stamps_target"
-                      type="number"
-                      min={2}
-                      max={50}
-                      step={1}
-                      value={loyaltyDraft.stamps_target}
+                      type="text"
+                      inputMode="numeric"
+                      value={String(loyaltyDraft.stamps_target)}
                       onChange={e => {
-                        const parsed = parseInt(e.target.value, 10);
+                        const raw = e.target.value;
+                        if (/[\u2212-]/.test(raw)) {
+                          setFormError('Target stempel tidak boleh negatif (minus).');
+                          return;
+                        }
+                        if (!/^\d*$/.test(raw)) {
+                          setFormError('Target stempel hanya boleh berisi angka bulat (2–50).');
+                          return;
+                        }
+                        const parsed = parseInt(raw, 10);
+                        setFormError('');
                         setLoyaltyDraft(prev => ({
                           ...prev,
                           stamps_target: Number.isFinite(parsed) ? parsed : 2,
@@ -1689,7 +1848,17 @@ export default function StoreSettingsTab({
                             : ''
                         }
                         onChange={e => {
-                          const digits = e.target.value.replace(/[^0-9]/g, '');
+                          const raw = e.target.value;
+                          if (/[\u2212-]/.test(raw)) {
+                            setFormError('Potongan hadiah stempel tidak boleh negatif.');
+                            return;
+                          }
+                          if (/[^0-9.,\s]/.test(raw)) {
+                            setFormError('Potongan hadiah stempel hanya boleh berisi angka.');
+                            return;
+                          }
+                          const digits = raw.replace(/[^0-9]/g, '');
+                          setFormError('');
                           setLoyaltyDraft(prev => ({ ...prev, reward_discount_amount: Number(digits) || 0 }));
                           setSavedNotice(false);
                         }}
@@ -1719,7 +1888,17 @@ export default function StoreSettingsTab({
                             : ''
                         }
                         onChange={e => {
-                          const digits = e.target.value.replace(/[^0-9]/g, '');
+                          const raw = e.target.value;
+                          if (/[\u2212-]/.test(raw)) {
+                            setFormError('Minimal belanja per stempel tidak boleh negatif.');
+                            return;
+                          }
+                          if (/[^0-9.,\s]/.test(raw)) {
+                            setFormError('Minimal belanja per stempel hanya boleh berisi angka.');
+                            return;
+                          }
+                          const digits = raw.replace(/[^0-9]/g, '');
+                          setFormError('');
                           setLoyaltyDraft(prev => ({ ...prev, min_spend_per_stamp: Number(digits) || 0 }));
                           setSavedNotice(false);
                         }}
@@ -2068,6 +2247,126 @@ export default function StoreSettingsTab({
                 className="fahinex-switch shrink-0"
               />
             </label>
+
+            <div className="pt-3 border-t border-outline-variant flex flex-col gap-3">
+              <span className="text-xs font-semibold text-on-surface">
+                Keamanan Kasir &amp; Jadwal Shift
+              </span>
+
+              <div className="flex flex-col gap-1.5 max-w-sm">
+                <label htmlFor="settings-idle-lock-minutes" className="text-xs font-semibold text-on-surface">
+                  Auto-Lock Layar Kasir (Saat Idle)
+                </label>
+                <select
+                  id="settings-idle-lock-minutes"
+                  value={String(idleLockMinutes)}
+                  onChange={e => {
+                    const val = Number(e.target.value) as IdleLockMinutes;
+                    if (VALID_IDLE_LOCK_MINUTES.includes(val)) {
+                      setIdleLockMinutes(val);
+                      setSavedNotice(false);
+                    }
+                  }}
+                  disabled={saving}
+                  className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs text-on-surface focus:border-primary outline-none"
+                >
+                  <option value="0">Nonaktif</option>
+                  <option value="15">Kunci otomatis setelah 15 menit idle</option>
+                  <option value="20">Kunci otomatis setelah 20 menit idle</option>
+                  <option value="30">Kunci otomatis setelah 30 menit idle</option>
+                </select>
+                <span className="text-[0.6875rem] text-on-surface-variant">
+                  Keranjang &amp; shift tetap aman saat layar terkunci. Buka kembali dengan PIN/password kasir atau override owner.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="settings-shift-closing-time" className="text-xs font-semibold text-on-surface">
+                    Jam Tutup Shift Jadwal
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="settings-shift-closing-time"
+                      type="time"
+                      value={shiftClosingTime}
+                      onChange={e => {
+                        setShiftClosingTime(e.target.value);
+                        setSavedNotice(false);
+                      }}
+                      disabled={saving}
+                      className="flex-1 min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                    />
+                    {shiftClosingTime && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          setShiftClosingTime('');
+                          setSavedNotice(false);
+                        }}
+                        className="min-h-[44px] px-2.5 rounded-lg border border-outline-variant bg-surface-dim text-xs text-on-surface-variant hover:text-on-surface cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="settings-shift-early-threshold" className="text-xs font-semibold text-on-surface">
+                    Toleransi Lebih Awal (mnt)
+                  </label>
+                  <input
+                    id="settings-shift-early-threshold"
+                    type="text"
+                    inputMode="numeric"
+                    value={shiftEarlyCloseThresholdMinutes}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (/^\d*$/.test(raw)) {
+                        setShiftEarlyCloseThresholdMinutes(raw);
+                        setFormError('');
+                        setSavedNotice(false);
+                      } else {
+                        setFormError('Toleransi tutup shift hanya boleh berisi angka bulat.');
+                      }
+                    }}
+                    disabled={saving}
+                    placeholder="30"
+                    className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none tabular-nums"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="settings-shift-min-duration" className="text-xs font-semibold text-on-surface">
+                    Durasi Minimal Shift (mnt)
+                  </label>
+                  <input
+                    id="settings-shift-min-duration"
+                    type="text"
+                    inputMode="numeric"
+                    value={shiftMinDurationMinutes}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (/^\d*$/.test(raw)) {
+                        setShiftMinDurationMinutes(raw);
+                        setFormError('');
+                        setSavedNotice(false);
+                      } else {
+                        setFormError('Durasi minimal shift hanya boleh berisi angka bulat.');
+                      }
+                    }}
+                    disabled={saving}
+                    placeholder="0"
+                    className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none tabular-nums"
+                  />
+                </div>
+              </div>
+              <span className="text-[0.6875rem] text-on-surface-variant">
+                Jika staf menutup shift melebihi toleransi sebelum jam tutup jadwal (atau kurang dari durasi minimal), Owner otomatis menerima peringatan di kotak notifikasi.
+              </span>
+            </div>
           </fieldset>
 
           {/* Per-Device Local Hardware Preferences Fieldset */}
@@ -2684,9 +2983,16 @@ export default function StoreSettingsTab({
                             {[branch.address, branch.phone].filter(Boolean).join(' · ')}
                           </span>
                         )}
+                        {(branch.product_count !== undefined ||
+                          branch.sales_count !== undefined ||
+                          branch.staff_count !== undefined) && (
+                          <span className="text-[0.625rem] font-mono text-on-surface-variant mt-0.5 tabular-nums">
+                            {branch.product_count ?? 0} produk · {branch.sales_count ?? 0} transaksi · {branch.staff_count ?? 0} staf
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {!isCurrent && branch.is_active && onSwitchOutlet && (
                           <button
                             type="button"
@@ -2696,15 +3002,38 @@ export default function StoreSettingsTab({
                             Pindah
                           </button>
                         )}
-                        {!branch.is_default && !isCurrent && (
+                        {!branch.is_default && branch.is_active && (
                           <button
                             type="button"
-                            disabled={togglingOutletId === branch.id}
-                            onClick={() => void handleToggleOutletActive(branch)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-transparent hover:bg-surface-container-high border border-outline-variant text-xs font-medium text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors disabled:opacity-50"
+                            disabled={settingDefaultOutletId === branch.id}
+                            onClick={() => void handleSetDefaultOutlet(branch)}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-transparent hover:bg-primary-container/50 border border-outline-variant text-xs font-medium text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors disabled:opacity-50"
                           >
-                            {branch.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                            {settingDefaultOutletId === branch.id ? 'Menyimpan…' : 'Jadikan Utama'}
                           </button>
+                        )}
+                        {!branch.is_default && !isCurrent && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={togglingOutletId === branch.id}
+                              onClick={() => void handleToggleOutletActive(branch)}
+                              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-transparent hover:bg-surface-container-high border border-outline-variant text-xs font-medium text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors disabled:opacity-50"
+                            >
+                              {branch.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteOutletTarget(branch);
+                                setDeleteOutletConfirmName('');
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-error-container/60 hover:bg-error-container border border-error/25 text-xs font-medium text-on-error-container inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                              <span>Hapus</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -2953,6 +3282,76 @@ export default function StoreSettingsTab({
             />
           </div>
         </form>
+      </ModalDialog>
+
+      <ModalDialog
+        id="delete-outlet-dialog"
+        open={Boolean(deleteOutletTarget)}
+        onClose={() => { if (!deletingOutlet) setDeleteOutletTarget(null); }}
+        title="Hapus Cabang Permanen"
+        subtitle="Seluruh data produk, transaksi, shift, dan stok cabang ini akan dihapus."
+        icon={<Trash2 size={18} className="text-error" aria-hidden="true" />}
+        dismissible={!deletingOutlet}
+        maxWidth="28rem"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={deletingOutlet}
+              onClick={() => setDeleteOutletTarget(null)}
+              className="bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold rounded-lg px-4 py-2.5 hover:bg-surface-container-high transition-colors cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="delete-outlet-form"
+              disabled={
+                deletingOutlet ||
+                !deleteOutletTarget ||
+                deleteOutletConfirmName.trim().toLowerCase() !== deleteOutletTarget.name.trim().toLowerCase()
+              }
+              className="bg-error hover:opacity-90 text-on-error text-xs font-semibold rounded-lg px-5 py-2.5 inline-flex items-center gap-1.5 transition-opacity cursor-pointer disabled:opacity-40"
+            >
+              {deletingOutlet ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+              <span>Hapus Permanen</span>
+            </button>
+          </>
+        }
+      >
+        {deleteOutletTarget && (
+          <form id="delete-outlet-form" onSubmit={handleDeleteOutlet} className="flex flex-col gap-3.5">
+            <div className="rounded-lg border border-error/25 bg-error-container/50 p-3 text-xs text-on-error-container space-y-1">
+              <p className="font-semibold">Tindakan ini tidak dapat dibatalkan.</p>
+              <p>
+                Cabang <strong>{deleteOutletTarget.name}</strong> memiliki{' '}
+                {deleteOutletTarget.product_count ?? 0} produk, {deleteOutletTarget.sales_count ?? 0} transaksi, dan{' '}
+                {deleteOutletTarget.staff_count ?? 0} staf.
+              </p>
+              {(deleteOutletTarget.staff_count ?? 0) > 0 && (
+                <p className="font-medium">
+                  Catatan: Pindahkan atau hapus karyawan yang masih tertugaskan di cabang ini terlebih dahulu.
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="delete-outlet-confirm-name" className="text-xs font-semibold text-on-surface">
+                Ketik nama cabang <span className="font-mono text-error">{deleteOutletTarget.name}</span> untuk konfirmasi
+              </label>
+              <input
+                id="delete-outlet-confirm-name"
+                type="text"
+                autoComplete="off"
+                required
+                value={deleteOutletConfirmName}
+                onChange={e => setDeleteOutletConfirmName(e.target.value)}
+                placeholder={deleteOutletTarget.name}
+                disabled={deletingOutlet}
+                className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2 text-sm text-on-surface focus:border-primary outline-none transition-colors"
+              />
+            </div>
+          </form>
+        )}
       </ModalDialog>
 
       <SupportContactModal

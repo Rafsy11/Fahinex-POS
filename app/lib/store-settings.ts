@@ -15,60 +15,72 @@ import {
 
 const SELECT_OUTLET_SETTINGS_SQL = `
   SELECT
-    name AS store_name,
-    subtitle AS store_subtitle,
-    address AS store_address,
-    phone AS store_phone,
-    qris_nmid,
-    qris_image_data,
-    receipt_footer,
-    print_mode,
-    receipt_paper_width,
-    pos_layout_mode,
-    auto_print_receipt,
-    split_payment_enabled,
-    transfer_payment_enabled,
-    session_duration_hours,
-    remember_me_enabled,
-    onboarding_dismissed,
-    tax_enabled,
-    tax_label,
-    tax_rate_pct::float AS tax_rate_pct,
-    tax_inclusive,
-    store_npwp,
-    updated_at::text AS updated_at
-  FROM core.outlets
-  WHERE id = $1
+    t.name AS tenant_name,
+    o.name AS store_name,
+    o.subtitle AS store_subtitle,
+    o.address AS store_address,
+    o.phone AS store_phone,
+    o.qris_nmid,
+    o.qris_image_data,
+    o.receipt_footer,
+    o.print_mode,
+    o.receipt_paper_width,
+    o.pos_layout_mode,
+    o.auto_print_receipt,
+    o.split_payment_enabled,
+    o.transfer_payment_enabled,
+    o.session_duration_hours,
+    o.remember_me_enabled,
+    o.onboarding_dismissed,
+    o.tax_enabled,
+    o.tax_label,
+    o.tax_rate_pct::float AS tax_rate_pct,
+    o.tax_inclusive,
+    o.store_npwp,
+    o.shift_closing_time,
+    o.shift_early_close_threshold_minutes,
+    o.shift_min_duration_minutes,
+    o.idle_lock_minutes,
+    o.updated_at::text AS updated_at
+  FROM core.outlets o
+  JOIN core.tenants t ON t.id = o.tenant_id
+  WHERE o.id = $1
   LIMIT 1
 `;
 
 const SELECT_DEFAULT_OUTLET_SQL = `
   SELECT
-    name AS store_name,
-    subtitle AS store_subtitle,
-    address AS store_address,
-    phone AS store_phone,
-    qris_nmid,
-    qris_image_data,
-    receipt_footer,
-    print_mode,
-    receipt_paper_width,
-    pos_layout_mode,
-    auto_print_receipt,
-    split_payment_enabled,
-    transfer_payment_enabled,
-    session_duration_hours,
-    remember_me_enabled,
-    onboarding_dismissed,
-    tax_enabled,
-    tax_label,
-    tax_rate_pct::float AS tax_rate_pct,
-    tax_inclusive,
-    store_npwp,
-    updated_at::text AS updated_at
-  FROM core.outlets
-  WHERE is_default = true
-  ORDER BY created_at ASC
+    t.name AS tenant_name,
+    o.name AS store_name,
+    o.subtitle AS store_subtitle,
+    o.address AS store_address,
+    o.phone AS store_phone,
+    o.qris_nmid,
+    o.qris_image_data,
+    o.receipt_footer,
+    o.print_mode,
+    o.receipt_paper_width,
+    o.pos_layout_mode,
+    o.auto_print_receipt,
+    o.split_payment_enabled,
+    o.transfer_payment_enabled,
+    o.session_duration_hours,
+    o.remember_me_enabled,
+    o.onboarding_dismissed,
+    o.tax_enabled,
+    o.tax_label,
+    o.tax_rate_pct::float AS tax_rate_pct,
+    o.tax_inclusive,
+    o.store_npwp,
+    o.shift_closing_time,
+    o.shift_early_close_threshold_minutes,
+    o.shift_min_duration_minutes,
+    o.idle_lock_minutes,
+    o.updated_at::text AS updated_at
+  FROM core.outlets o
+  JOIN core.tenants t ON t.id = o.tenant_id
+  WHERE o.is_default = true
+  ORDER BY o.created_at ASC
   LIMIT 1
 `;
 
@@ -95,13 +107,17 @@ const SELECT_LEGACY_STORE_SETTINGS_SQL = `
     tax_rate_pct::float AS tax_rate_pct,
     tax_inclusive,
     store_npwp,
+    shift_closing_time,
+    shift_early_close_threshold_minutes,
+    shift_min_duration_minutes,
+    idle_lock_minutes,
     updated_at::text AS updated_at
   FROM core.store_settings
   WHERE id = 1
   LIMIT 1
 `;
 
-const OUTLET_COLUMN_MAP: Record<keyof StoreSettingsPatch, string> = {
+const OUTLET_COLUMN_MAP: Record<Exclude<keyof StoreSettingsPatch, 'tenant_name'>, string> = {
   store_name: 'name',
   store_subtitle: 'subtitle',
   store_address: 'address',
@@ -123,6 +139,10 @@ const OUTLET_COLUMN_MAP: Record<keyof StoreSettingsPatch, string> = {
   tax_rate_pct: 'tax_rate_pct',
   tax_inclusive: 'tax_inclusive',
   store_npwp: 'store_npwp',
+  shift_closing_time: 'shift_closing_time',
+  shift_early_close_threshold_minutes: 'shift_early_close_threshold_minutes',
+  shift_min_duration_minutes: 'shift_min_duration_minutes',
+  idle_lock_minutes: 'idle_lock_minutes',
 };
 
 /**
@@ -249,65 +269,70 @@ export async function updateStoreSettings(
     outletId: DEFAULT_OUTLET_ID,
   };
 
-  const entries = Object.entries(patch) as [keyof StoreSettingsPatch, unknown][];
-  if (entries.length === 0) {
+  const allEntries = Object.entries(patch) as [keyof StoreSettingsPatch, unknown][];
+  if (allEntries.length === 0) {
     return getStoreSettings(effectiveCtx);
   }
 
+  const tenantNamePatch = patch.tenant_name;
+  const outletEntries = allEntries.filter(
+    (entry): entry is [Exclude<keyof StoreSettingsPatch, 'tenant_name'>, unknown] =>
+      entry[0] !== 'tenant_name'
+  );
+
   return withTenantTransaction(effectiveCtx, async client => {
-    const outletSetClauses = entries.map(([col], idx) => `${OUTLET_COLUMN_MAP[col]} = $${idx + 1}`);
-    const outletValues = entries.map(([, val]) => val);
-    outletValues.push(effectiveCtx.outletId);
-
-    const updatedOutlet = await client.query(
-      `UPDATE core.outlets
-       SET ${outletSetClauses.join(', ')}, updated_at = NOW()
-       WHERE id = $${outletValues.length}
-       RETURNING
-         name AS store_name,
-         subtitle AS store_subtitle,
-         address AS store_address,
-         phone AS store_phone,
-         qris_nmid,
-         qris_image_data,
-         receipt_footer,
-         print_mode,
-         receipt_paper_width,
-         pos_layout_mode,
-         auto_print_receipt,
-         split_payment_enabled,
-         transfer_payment_enabled,
-         session_duration_hours,
-         remember_me_enabled,
-         onboarding_dismissed,
-         tax_enabled,
-         tax_label,
-         tax_rate_pct::float AS tax_rate_pct,
-         tax_inclusive,
-         store_npwp,
-         updated_at::text AS updated_at`,
-      outletValues
-    );
-
-    if (
-      effectiveCtx.tenantId === DEFAULT_TENANT_ID &&
-      effectiveCtx.outletId === DEFAULT_OUTLET_ID
-    ) {
-      await client.query('INSERT INTO core.store_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
-      const legacySetClauses = entries.map(([col], idx) => `${col} = $${idx + 1}`);
-      const legacyValues = entries.map(([, val]) => val);
-      await client.query(
-        `UPDATE core.store_settings
-         SET ${legacySetClauses.join(', ')}, updated_at = NOW()
-         WHERE id = 1`,
-        legacyValues
+    let syncedTenantName: string | undefined;
+    if (tenantNamePatch !== undefined) {
+      const tRes = await client.query<{ name: string }>(
+        `UPDATE core.tenants
+         SET name = $1, updated_at = NOW()
+         WHERE id = $2
+         RETURNING name`,
+        [tenantNamePatch, effectiveCtx.tenantId]
       );
+      syncedTenantName = tRes.rows[0]?.name ?? tenantNamePatch;
     }
 
-    if (updatedOutlet.rows.length > 0) {
-      return normalizeStoreSettings(updatedOutlet.rows[0] as Partial<StoreSettings>);
+    if (outletEntries.length > 0) {
+      const outletSetClauses = outletEntries.map(([col], idx) => `${OUTLET_COLUMN_MAP[col]} = $${idx + 1}`);
+      const outletValues = outletEntries.map(([, val]) => val);
+      outletValues.push(effectiveCtx.outletId);
+
+      await client.query(
+        `UPDATE core.outlets
+         SET ${outletSetClauses.join(', ')}, updated_at = NOW()
+         WHERE id = $${outletValues.length}`,
+        outletValues
+      );
+
+      if (
+        effectiveCtx.tenantId === DEFAULT_TENANT_ID &&
+        effectiveCtx.outletId === DEFAULT_OUTLET_ID
+      ) {
+        await client.query('INSERT INTO core.store_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+        const legacySetClauses = outletEntries.map(([col], idx) => `${col} = $${idx + 1}`);
+        const legacyValues = outletEntries.map(([, val]) => val);
+        await client.query(
+          `UPDATE core.store_settings
+           SET ${legacySetClauses.join(', ')}, updated_at = NOW()
+           WHERE id = 1`,
+          legacyValues
+        );
+      }
     }
 
-    return { ...DEFAULT_STORE_SETTINGS };
+    const latest = await client.query(SELECT_OUTLET_SETTINGS_SQL, [effectiveCtx.outletId]);
+    if (latest.rows.length > 0) {
+      const row = latest.rows[0] as Partial<StoreSettings>;
+      return normalizeStoreSettings({
+        ...row,
+        tenant_name: syncedTenantName ?? row.tenant_name,
+      });
+    }
+
+    return normalizeStoreSettings({
+      ...DEFAULT_STORE_SETTINGS,
+      ...(syncedTenantName ? { tenant_name: syncedTenantName } : {}),
+    });
   });
 }

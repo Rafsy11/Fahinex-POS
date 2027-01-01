@@ -2,7 +2,10 @@ export type PrintMode = 'browser' | 'cups' | 'bluetooth';
 export type ReceiptPaperWidth = 58 | 80;
 export type PosLayoutMode = 'retail' | 'catalog';
 
+export type IdleLockMinutes = 0 | 15 | 20 | 30;
+
 export interface StoreSettings {
+  tenant_name: string;
   store_name: string;
   store_subtitle: string;
   store_address: string;
@@ -24,6 +27,10 @@ export interface StoreSettings {
   tax_rate_pct: number;
   tax_inclusive: boolean;
   store_npwp: string;
+  shift_closing_time: string | null;
+  shift_early_close_threshold_minutes: number;
+  shift_min_duration_minutes: number;
+  idle_lock_minutes: IdleLockMinutes;
   updated_at?: string;
 }
 
@@ -55,7 +62,14 @@ import {
   normalizeTaxRatePct,
 } from '@/lib/pos/tax';
 
+export const VALID_IDLE_LOCK_MINUTES: readonly IdleLockMinutes[] = [0, 15, 20, 30] as const;
+export const DEFAULT_SHIFT_EARLY_CLOSE_MINUTES = 30;
+export const MAX_SHIFT_EARLY_CLOSE_MINUTES = 240;
+export const MAX_SHIFT_MIN_DURATION_MINUTES = 1440;
+const SHIFT_CLOSING_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
+  tenant_name: 'Toko Saya',
   store_name: 'Toko Saya',
   store_subtitle: 'Sistem Kasir & Operasional',
   store_address: '',
@@ -77,9 +91,14 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   tax_rate_pct: DEFAULT_TAX_RATE_PCT,
   tax_inclusive: true,
   store_npwp: '',
+  shift_closing_time: null,
+  shift_early_close_threshold_minutes: DEFAULT_SHIFT_EARLY_CLOSE_MINUTES,
+  shift_min_duration_minutes: 0,
+  idle_lock_minutes: 0,
 };
 
 export const STORE_SETTINGS_LIMITS = {
+  tenant_name: 120,
   store_name: 120,
   store_subtitle: 160,
   store_address: 300,
@@ -119,10 +138,18 @@ export function sanitizeStoreSettingsPatch(raw: unknown): StoreSettingsValidatio
   const input = raw as Record<string, unknown>;
   const patch: StoreSettingsPatch = {};
 
+  if ('tenant_name' in input) {
+    const cleaned = cleanText(input.tenant_name, STORE_SETTINGS_LIMITS.tenant_name);
+    if (cleaned.length < 2) {
+      return { valid: false, patch: {}, error: 'Nama usaha / toko minimal 2 karakter.' };
+    }
+    patch.tenant_name = cleaned;
+  }
+
   if ('store_name' in input) {
     const cleaned = cleanText(input.store_name, STORE_SETTINGS_LIMITS.store_name);
     if (cleaned.length < 2) {
-      return { valid: false, patch: {}, error: 'Nama toko minimal 2 karakter.' };
+      return { valid: false, patch: {}, error: 'Nama toko / cabang minimal 2 karakter.' };
     }
     patch.store_name = cleaned;
   }
@@ -280,6 +307,63 @@ export function sanitizeStoreSettingsPatch(raw: unknown): StoreSettingsValidatio
     patch.store_npwp = cleanText(input.store_npwp, STORE_SETTINGS_LIMITS.store_npwp);
   }
 
+  if ('shift_closing_time' in input) {
+    if (input.shift_closing_time === null || input.shift_closing_time === '') {
+      patch.shift_closing_time = null;
+    } else if (typeof input.shift_closing_time === 'string') {
+      const trimmed = input.shift_closing_time.trim();
+      if (!trimmed) {
+        patch.shift_closing_time = null;
+      } else if (!SHIFT_CLOSING_TIME_REGEX.test(trimmed)) {
+        return {
+          valid: false,
+          patch: {},
+          error: 'Format jam tutup jadwal harus HH:MM (contoh: 21:00).',
+        };
+      } else {
+        patch.shift_closing_time = trimmed;
+      }
+    } else {
+      return { valid: false, patch: {}, error: 'Format jam tutup jadwal tidak valid.' };
+    }
+  }
+
+  if ('shift_early_close_threshold_minutes' in input) {
+    const parsed = Number(input.shift_early_close_threshold_minutes);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_SHIFT_EARLY_CLOSE_MINUTES) {
+      return {
+        valid: false,
+        patch: {},
+        error: `Toleransi tutup shift lebih awal harus bilangan bulat 0–${MAX_SHIFT_EARLY_CLOSE_MINUTES} menit.`,
+      };
+    }
+    patch.shift_early_close_threshold_minutes = parsed;
+  }
+
+  if ('shift_min_duration_minutes' in input) {
+    const parsed = Number(input.shift_min_duration_minutes);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_SHIFT_MIN_DURATION_MINUTES) {
+      return {
+        valid: false,
+        patch: {},
+        error: `Durasi minimal shift harus bilangan bulat 0–${MAX_SHIFT_MIN_DURATION_MINUTES} menit.`,
+      };
+    }
+    patch.shift_min_duration_minutes = parsed;
+  }
+
+  if ('idle_lock_minutes' in input) {
+    const parsed = Number(input.idle_lock_minutes);
+    if (!Number.isInteger(parsed) || !VALID_IDLE_LOCK_MINUTES.includes(parsed as IdleLockMinutes)) {
+      return {
+        valid: false,
+        patch: {},
+        error: 'Durasi auto-lock layar kasir harus 0 (nonaktif), 15, 20, atau 30 menit.',
+      };
+    }
+    patch.idle_lock_minutes = parsed as IdleLockMinutes;
+  }
+
   if (Object.keys(patch).length === 0) {
     return { valid: false, patch: {}, error: 'Tidak ada perubahan yang dikirim.' };
   }
@@ -322,8 +406,38 @@ export function normalizeStoreSettings(row: Partial<StoreSettings> | null | unde
       ? rawSessionHours
       : DEFAULT_STORE_SESSION_HOURS;
 
+  const rawEarlyClose = Number(row.shift_early_close_threshold_minutes);
+  const earlyCloseThreshold =
+    Number.isInteger(rawEarlyClose) && rawEarlyClose >= 0 && rawEarlyClose <= MAX_SHIFT_EARLY_CLOSE_MINUTES
+      ? rawEarlyClose
+      : DEFAULT_SHIFT_EARLY_CLOSE_MINUTES;
+
+  const rawMinDuration = Number(row.shift_min_duration_minutes);
+  const shiftMinDuration =
+    Number.isInteger(rawMinDuration) && rawMinDuration >= 0 && rawMinDuration <= MAX_SHIFT_MIN_DURATION_MINUTES
+      ? rawMinDuration
+      : 0;
+
+  const rawIdleLock = Number(row.idle_lock_minutes);
+  const idleLockMinutes: IdleLockMinutes =
+    Number.isInteger(rawIdleLock) && VALID_IDLE_LOCK_MINUTES.includes(rawIdleLock as IdleLockMinutes)
+      ? (rawIdleLock as IdleLockMinutes)
+      : 0;
+
+  const rawClosingTime = typeof row.shift_closing_time === 'string' ? row.shift_closing_time.trim() : '';
+  const shiftClosingTime = SHIFT_CLOSING_TIME_REGEX.test(rawClosingTime) ? rawClosingTime : null;
+
+  const normalizedStoreName =
+    typeof row.store_name === 'string' && row.store_name.trim()
+      ? row.store_name.trim()
+      : DEFAULT_STORE_SETTINGS.store_name;
+
   return {
-    store_name: typeof row.store_name === 'string' && row.store_name.trim() ? row.store_name.trim() : DEFAULT_STORE_SETTINGS.store_name,
+    tenant_name:
+      typeof row.tenant_name === 'string' && row.tenant_name.trim()
+        ? row.tenant_name.trim()
+        : normalizedStoreName,
+    store_name: normalizedStoreName,
     store_subtitle: typeof row.store_subtitle === 'string' && row.store_subtitle.trim() ? row.store_subtitle.trim() : DEFAULT_STORE_SETTINGS.store_subtitle,
     store_address: typeof row.store_address === 'string' ? row.store_address.trim() : '',
     store_phone: typeof row.store_phone === 'string' ? row.store_phone.trim() : '',
@@ -350,6 +464,10 @@ export function normalizeStoreSettings(row: Partial<StoreSettings> | null | unde
         : DEFAULT_TAX_RATE_PCT,
     tax_inclusive: row.tax_inclusive !== false,
     store_npwp: typeof row.store_npwp === 'string' ? row.store_npwp.trim().slice(0, STORE_SETTINGS_LIMITS.store_npwp) : '',
+    shift_closing_time: shiftClosingTime,
+    shift_early_close_threshold_minutes: earlyCloseThreshold,
+    shift_min_duration_minutes: shiftMinDuration,
+    idle_lock_minutes: idleLockMinutes,
     updated_at: typeof row.updated_at === 'string' ? row.updated_at : undefined,
   };
 }

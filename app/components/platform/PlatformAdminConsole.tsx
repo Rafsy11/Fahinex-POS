@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  CalendarClock,
   Check,
   Copy,
   KeyRound,
@@ -13,9 +14,17 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { PlanTier, SubscriptionState, TenantSubscriptionSummary } from '@/lib/saas/plans';
+import ThemeToggleControl from '@/components/ui/ThemeToggleControl';
+
+const DEFAULT_TENANT_ID = '00000000-0000-4000-8000-000000000001';
+const MIN_ADJUST_DAYS = -365;
+const MAX_ADJUST_DAYS = 730;
+const MS_PER_DAY = 86_400_000;
 
 interface PlatformTenantRow {
   id: string;
@@ -52,6 +61,71 @@ interface ResetLinkPayload {
   expires_at: string;
   owner_email: string | null;
   owner_username: string | null;
+}
+
+interface PreviousTenantSnapshot {
+  status: PlatformTenantRow['status'];
+  plan_tier: PlanTier;
+  trial_ends_at: string | null;
+  subscription_ends_at: string | null;
+  grace_days: number;
+}
+
+interface UndoActionState {
+  tenantId: string;
+  tenantName: string;
+  snapshot: PreviousTenantSnapshot;
+}
+
+const TENANT_STATUS_CARDS: Array<{
+  value: PlatformTenantRow['status'];
+  label: string;
+  description: string;
+  impact: string;
+}> = [
+  {
+    value: 'trial',
+    label: 'Trial (Uji Coba)',
+    description: 'Akun dalam masa percobaan dengan batas waktu trial.',
+    impact: 'Kasir tetap bisa beroperasi hingga tanggal berakhir trial. Reset tanggal langganan berbayar.',
+  },
+  {
+    value: 'active',
+    label: 'Aktif',
+    description: 'Akun berjalan normal sesuai paket & tanggal masa aktif.',
+    impact: 'Seluruh akses kasir dan admin cabang dibuka kembali.',
+  },
+  {
+    value: 'suspended',
+    label: 'Suspended (Ditangguhkan)',
+    description: 'Penangguhan sementara, misal karena keterlambatan pembayaran.',
+    impact: 'Seluruh sesi aktif toko dicabut seketika hingga diaktifkan kembali.',
+  },
+  {
+    value: 'archived',
+    label: 'Diarsipkan',
+    description: 'Akun tidak aktif lagi tetapi data riwayat tetap disimpan.',
+    impact: 'Seluruh sesi aktif dicabut dan toko disembunyikan dari operasional aktif.',
+  },
+];
+
+function computePreviewExpiry(tenant: PlatformTenantRow, adjustDays: number): Date {
+  const rawExpiry = tenant.subscription_ends_at || tenant.trial_ends_at;
+  const parsedMs = rawExpiry ? new Date(rawExpiry).getTime() : NaN;
+  const nowMs = Date.now();
+  const baseMs = Number.isFinite(parsedMs)
+    ? adjustDays > 0
+      ? Math.max(nowMs, parsedMs)
+      : parsedMs
+    : nowMs;
+  return new Date(baseMs + adjustDays * MS_PER_DAY);
+}
+
+function toDateInputValue(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
 }
 
 const DEBOUNCE_MS = 300;
@@ -144,11 +218,38 @@ export function PlatformAdminConsole() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [loadingTenants, setLoadingTenants] = useState(false);
   const [busyTenantId, setBusyTenantId] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+    undo?: UndoActionState;
+  } | null>(null);
 
   const [resetModalData, setResetModalData] = useState<ResetLinkPayload | null>(null);
   const [copiedResetUrl, setCopiedResetUrl] = useState(false);
   const resetDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [statusModalTenant, setStatusModalTenant] = useState<PlatformTenantRow | null>(null);
+  const [selectedStatus, setSelectedStatus] = useState<PlatformTenantRow['status']>('active');
+  const statusDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [durationModalTenant, setDurationModalTenant] = useState<PlatformTenantRow | null>(null);
+  const [adjustDaysInput, setAdjustDaysInput] = useState('30');
+  const [manualExpiryDate, setManualExpiryDate] = useState('');
+  const [durationMode, setDurationMode] = useState<'days' | 'date'>('days');
+  const [durationWarning, setDurationWarning] = useState<string | null>(null);
+  const durationDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [quickConfirmState, setQuickConfirmState] = useState<{
+    tenant: PlatformTenantRow;
+    days: number;
+    label: string;
+  } | null>(null);
+  const quickConfirmDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [deleteModalTenant, setDeleteModalTenant] = useState<PlatformTenantRow | null>(null);
+  const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
+  const [deletingTenant, setDeletingTenant] = useState(false);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -284,6 +385,34 @@ export function PlatformAdminConsole() {
     }
   }, [resetModalData]);
 
+  useEffect(() => {
+    const dialog = statusDialogRef.current;
+    if (!dialog) return;
+    if (statusModalTenant && !dialog.open) dialog.showModal();
+    else if (!statusModalTenant && dialog.open) dialog.close();
+  }, [statusModalTenant]);
+
+  useEffect(() => {
+    const dialog = durationDialogRef.current;
+    if (!dialog) return;
+    if (durationModalTenant && !dialog.open) dialog.showModal();
+    else if (!durationModalTenant && dialog.open) dialog.close();
+  }, [durationModalTenant]);
+
+  useEffect(() => {
+    const dialog = quickConfirmDialogRef.current;
+    if (!dialog) return;
+    if (quickConfirmState && !dialog.open) dialog.showModal();
+    else if (!quickConfirmState && dialog.open) dialog.close();
+  }, [quickConfirmState]);
+
+  useEffect(() => {
+    const dialog = deleteDialogRef.current;
+    if (!dialog) return;
+    if (deleteModalTenant && !dialog.open) dialog.showModal();
+    else if (!deleteModalTenant && dialog.open) dialog.close();
+  }, [deleteModalTenant]);
+
   async function handleLogin(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setLoginError(null);
@@ -329,9 +458,18 @@ export function PlatformAdminConsole() {
 
   async function patchTenant(
     tenant: PlatformTenantRow,
-    patch: { plan_tier?: PlanTier; status?: PlatformTenantRow['status']; extend_days?: number },
-    successLabel: string
-  ) {
+    patch: {
+      plan_tier?: PlanTier;
+      status?: PlatformTenantRow['status'];
+      extend_days?: number;
+      adjust_days?: number;
+      subscription_ends_at?: string | null;
+      trial_ends_at?: string | null;
+      grace_days?: number;
+    },
+    successLabel: string,
+    allowUndo = true
+  ): Promise<boolean> {
     setBusyTenantId(tenant.id);
     setBanner(null);
     try {
@@ -342,21 +480,163 @@ export function PlatformAdminConsole() {
       });
       if (res.status === 401) {
         setAuthState('unauthenticated');
-        return;
+        return false;
       }
-      const data = (await res.json()) as { error?: { message?: string } };
+      const data = (await res.json()) as {
+        previous_snapshot?: PreviousTenantSnapshot;
+        error?: { message?: string };
+      };
       if (!res.ok) {
         throw new Error(data.error?.message || 'Pembaruan tenant gagal.');
       }
-      setBanner({ tone: 'success', message: `${tenant.name}: ${successLabel}` });
+      setBanner({
+        tone: 'success',
+        message: `${tenant.name}: ${successLabel}`,
+        undo:
+          allowUndo && data.previous_snapshot
+            ? {
+                tenantId: tenant.id,
+                tenantName: tenant.name,
+                snapshot: data.previous_snapshot,
+              }
+            : undefined,
+      });
       await loadTenants();
+      return true;
     } catch (err) {
       setBanner({
         tone: 'error',
         message: err instanceof Error ? err.message : 'Pembaruan tenant gagal.',
       });
+      return false;
     } finally {
       setBusyTenantId(null);
+    }
+  }
+
+  async function handleUndoLast(undo: UndoActionState) {
+    setBusyTenantId(undo.tenantId);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/platform/tenants/${undo.tenantId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: undo.snapshot.status,
+          plan_tier: undo.snapshot.plan_tier,
+          trial_ends_at: undo.snapshot.trial_ends_at,
+          subscription_ends_at: undo.snapshot.subscription_ends_at,
+          grace_days: undo.snapshot.grace_days,
+        }),
+      });
+      if (res.status === 401) {
+        setAuthState('unauthenticated');
+        return;
+      }
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (!res.ok) {
+        throw new Error(data.error?.message || 'Gagal membatalkan perubahan terakhir.');
+      }
+      setBanner({
+        tone: 'success',
+        message: `${undo.tenantName}: Perubahan terakhir berhasil dibatalkan.`,
+      });
+      await loadTenants();
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Gagal membatalkan perubahan terakhir.',
+      });
+    } finally {
+      setBusyTenantId(null);
+    }
+  }
+
+  async function handleDeleteTenantPermanent(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!deleteModalTenant) return;
+    if (deleteConfirmSlug.trim() !== deleteModalTenant.slug) {
+      setBanner({
+        tone: 'error',
+        message: `Ketik slug "${deleteModalTenant.slug}" secara persis untuk menghapus permanen.`,
+      });
+      return;
+    }
+    setDeletingTenant(true);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/platform/tenants/${deleteModalTenant.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmSlug: deleteConfirmSlug.trim() }),
+      });
+      if (res.status === 401) {
+        setAuthState('unauthenticated');
+        return;
+      }
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (!res.ok) {
+        throw new Error(data.error?.message || 'Gagal menghapus tenant secara permanen.');
+      }
+      const deletedName = deleteModalTenant.name;
+      setDeleteModalTenant(null);
+      setDeleteConfirmSlug('');
+      setBanner({
+        tone: 'success',
+        message: `Toko "${deletedName}" beserta seluruh datanya telah dihapus permanen.`,
+      });
+      await loadTenants();
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menghapus tenant secara permanen.',
+      });
+    } finally {
+      setDeletingTenant(false);
+    }
+  }
+
+  function openDurationModal(tenant: PlatformTenantRow) {
+    setDurationModalTenant(tenant);
+    setDurationMode('days');
+    setAdjustDaysInput('30');
+    setManualExpiryDate(
+      toDateInputValue(tenant.subscription_ends_at || tenant.trial_ends_at)
+    );
+    setDurationWarning(null);
+  }
+
+  async function handleSubmitDuration(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!durationModalTenant) return;
+    if (durationMode === 'days') {
+      const parsed = Number(adjustDaysInput);
+      if (!Number.isInteger(parsed) || parsed === 0 || parsed < MIN_ADJUST_DAYS || parsed > MAX_ADJUST_DAYS) {
+        setDurationWarning(
+          `Masukkan bilangan bulat bukan 0 antara ${MIN_ADJUST_DAYS} hingga +${MAX_ADJUST_DAYS} hari.`
+        );
+        return;
+      }
+      const ok = await patchTenant(
+        durationModalTenant,
+        { adjust_days: parsed },
+        parsed > 0
+          ? `Masa aktif ditambah +${parsed} hari.`
+          : `Masa aktif dikurangi ${parsed} hari.`
+      );
+      if (ok) setDurationModalTenant(null);
+    } else {
+      if (!manualExpiryDate) {
+        setDurationWarning('Pilih tanggal berakhir masa aktif.');
+        return;
+      }
+      const isoEnd = new Date(`${manualExpiryDate}T23:59:59.000Z`).toISOString();
+      const ok = await patchTenant(
+        durationModalTenant,
+        { subscription_ends_at: isoEnd },
+        `Tanggal masa aktif diatur ke ${formatDateId(isoEnd)}.`
+      );
+      if (ok) setDurationModalTenant(null);
     }
   }
 
@@ -382,7 +662,7 @@ export function PlatformAdminConsole() {
         error?: { message?: string };
       };
       if (!res.ok || !data.reset_url || !data.expires_at) {
-        throw new Error(data.error?.message || 'Gagal membuat link reset owner.');
+        throw new Error(data.error?.message || 'Gagal membuat tautan reset password owner.');
       }
       setResetModalData({
         tenant_name: tenant.name,
@@ -394,7 +674,7 @@ export function PlatformAdminConsole() {
     } catch (err) {
       setBanner({
         tone: 'error',
-        message: err instanceof Error ? err.message : 'Gagal membuat link reset owner.',
+        message: err instanceof Error ? err.message : 'Gagal membuat tautan reset password owner.',
       });
     } finally {
       setBusyTenantId(null);
@@ -454,7 +734,10 @@ export function PlatformAdminConsole() {
 
   if (authState === 'unauthenticated') {
     return (
-      <main className="min-h-screen bg-[var(--background)] text-[var(--on-background)] flex items-center justify-center p-6">
+      <main className="min-h-screen bg-[var(--background)] text-[var(--on-background)] flex flex-col items-center justify-center p-6 relative">
+        <div className="absolute top-4 right-4">
+          <ThemeToggleControl variant="segmented" />
+        </div>
         <section
           className="w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 space-y-5"
           aria-labelledby="platform-login-heading"
@@ -525,7 +808,8 @@ export function PlatformAdminConsole() {
             </div>
             <h1 className="text-2xl font-semibold tracking-tight">Platform Admin Console</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeToggleControl variant="segmented" />
             <button
               type="button"
               onClick={() => void loadTenants()}
@@ -572,21 +856,34 @@ export function PlatformAdminConsole() {
         {banner && (
           <div
             role={banner.tone === 'error' ? 'alert' : 'status'}
-            className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm ${
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm ${
               banner.tone === 'success'
                 ? 'border-[var(--success)]/30 bg-[var(--success-container)] text-[var(--on-success-container)]'
                 : 'border-[var(--error)]/40 bg-[var(--error-container)] text-[var(--on-error-container)]'
             }`}
           >
             <span>{banner.message}</span>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              aria-label="Tutup notifikasi"
-              className="rounded p-1 hover:bg-black/10 cursor-pointer"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {banner.undo && (
+                <button
+                  type="button"
+                  disabled={busyTenantId === banner.undo.tenantId}
+                  onClick={() => banner.undo && void handleUndoLast(banner.undo)}
+                  className="inline-flex items-center gap-1 rounded-md border border-current/30 bg-black/10 px-2.5 py-1 text-xs font-semibold hover:bg-black/20 disabled:opacity-50 cursor-pointer"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Undo terakhir
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setBanner(null)}
+                aria-label="Tutup notifikasi"
+                className="rounded p-1 hover:bg-black/10 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -669,7 +966,7 @@ export function PlatformAdminConsole() {
                 tenants.map(tenant => {
                   const badge = getStateBadgeStyle(tenant.subscription.state);
                   const isBusy = busyTenantId === tenant.id;
-                  const isSuspended = tenant.status === 'suspended';
+                  const isDefaultTenant = tenant.id === DEFAULT_TENANT_ID;
 
                   return (
                     <tr key={tenant.id} className="hover:bg-[var(--surface-container-low)]/60">
@@ -743,7 +1040,7 @@ export function PlatformAdminConsole() {
                             type="button"
                             disabled={isBusy}
                             onClick={() =>
-                              void patchTenant(tenant, { extend_days: 30 }, 'Masa aktif diperpanjang +30 hari.')
+                              setQuickConfirmState({ tenant, days: 30, label: '+30 hari' })
                             }
                             className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
                           >
@@ -753,7 +1050,7 @@ export function PlatformAdminConsole() {
                             type="button"
                             disabled={isBusy}
                             onClick={() =>
-                              void patchTenant(tenant, { extend_days: 365 }, 'Masa aktif diperpanjang +1 tahun.')
+                              setQuickConfirmState({ tenant, days: 365, label: '+1 tahun' })
                             }
                             className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
                           >
@@ -762,22 +1059,22 @@ export function PlatformAdminConsole() {
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() =>
-                              void patchTenant(
-                                tenant,
-                                { status: isSuspended ? 'active' : 'suspended' },
-                                isSuspended
-                                  ? 'Tenant diaktifkan kembali.'
-                                  : 'Tenant disuspend & seluruh sesi aktif dicabut.'
-                              )
-                            }
-                            className={`rounded-md border px-2.5 py-1 text-xs font-medium disabled:opacity-50 cursor-pointer ${
-                              isSuspended
-                                ? 'border-[var(--success)]/40 text-[var(--success)] hover:bg-[var(--success-container)]'
-                                : 'border-[var(--error)]/40 text-[var(--error)] hover:bg-[var(--error-container)]'
-                            }`}
+                            onClick={() => openDurationModal(tenant)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
                           >
-                            {isSuspended ? 'Aktifkan' : 'Suspend'}
+                            <CalendarClock className="h-3 w-3" aria-hidden="true" />
+                            Atur Durasi
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setStatusModalTenant(tenant);
+                              setSelectedStatus(tenant.status);
+                            }}
+                            className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
+                          >
+                            Ubah Status
                           </button>
                           <button
                             type="button"
@@ -786,7 +1083,24 @@ export function PlatformAdminConsole() {
                             className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-xs font-medium text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
                           >
                             <KeyRound className="h-3 w-3" aria-hidden="true" />
-                            Reset Owner
+                            Reset Password Owner
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || isDefaultTenant}
+                            title={
+                              isDefaultTenant
+                                ? 'Tenant default sistem tidak dapat dihapus.'
+                                : `Hapus permanen toko ${tenant.name}`
+                            }
+                            onClick={() => {
+                              setDeleteModalTenant(tenant);
+                              setDeleteConfirmSlug('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--error)]/40 px-2.5 py-1 text-xs font-medium text-[var(--error)] hover:bg-[var(--error-container)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Hapus
                           </button>
                         </div>
                       </td>
@@ -799,7 +1113,7 @@ export function PlatformAdminConsole() {
         </div>
       </div>
 
-      {/* Native <dialog> for 1-click Reset Owner Link copy */}
+      {/* Native <dialog> for 1-click Reset Password Owner Link copy */}
       <dialog
         ref={resetDialogRef}
         aria-labelledby="reset-link-dialog-title"
@@ -870,12 +1184,394 @@ export function PlatformAdminConsole() {
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    Salin Link Reset Owner
+                    Salin Link Reset Password
                   </>
                 )}
               </button>
             </div>
           </div>
+        )}
+      </dialog>
+
+      {/* Native <dialog> for Tenant Status Transitions */}
+      <dialog
+        ref={statusDialogRef}
+        aria-labelledby="status-dialog-title"
+        onClose={() => setStatusModalTenant(null)}
+        className="m-auto w-full max-w-lg rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
+      >
+        {statusModalTenant && (
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="status-dialog-title" className="text-lg font-semibold">
+                  Ubah Status Akun
+                </h2>
+                <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
+                  {statusModalTenant.name} · Status saat ini:{' '}
+                  <strong>{getStateBadgeStyle(statusModalTenant.subscription.state).label}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup dialog ubah status"
+                onClick={() => setStatusModalTenant(null)}
+                className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Pilih status akun baru">
+              {TENANT_STATUS_CARDS.map(card => {
+                const isSelected = selectedStatus === card.value;
+                return (
+                  <label
+                    key={card.value}
+                    className={`flex flex-col gap-1 rounded-lg border p-3 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--primary)] bg-[var(--primary-container)]/40'
+                        : 'border-[var(--outline-variant)] bg-[var(--surface-container-low)] hover:border-[var(--outline)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 text-xs font-semibold">
+                      <input
+                        type="radio"
+                        name="tenant_status_choice"
+                        value={card.value}
+                        checked={isSelected}
+                        onChange={() => setSelectedStatus(card.value)}
+                        className="accent-[var(--primary)]"
+                      />
+                      {card.label}
+                    </span>
+                    <span className="text-[11px] text-[var(--on-surface-variant)] leading-snug">
+                      {card.description}
+                    </span>
+                    <span className="text-[10px] text-[var(--warning)] leading-snug mt-0.5">
+                      {card.impact}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStatusModalTenant(null)}
+                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={busyTenantId === statusModalTenant.id || selectedStatus === statusModalTenant.status}
+                onClick={async () => {
+                  const chosen = TENANT_STATUS_CARDS.find(c => c.value === selectedStatus);
+                  const ok = await patchTenant(
+                    statusModalTenant,
+                    { status: selectedStatus },
+                    `Status diubah ke ${chosen?.label ?? selectedStatus}.`
+                  );
+                  if (ok) setStatusModalTenant(null);
+                }}
+                className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                Terapkan Status
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+
+      {/* Native <dialog> for Quick Extend Confirmation (+30 Hr / +1 Thn) */}
+      <dialog
+        ref={quickConfirmDialogRef}
+        aria-labelledby="quick-confirm-title"
+        onClose={() => setQuickConfirmState(null)}
+        className="m-auto w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
+      >
+        {quickConfirmState && (
+          <div className="space-y-4">
+            <h2 id="quick-confirm-title" className="text-base font-semibold">
+              Konfirmasi Perpanjangan Langganan
+            </h2>
+            <p className="text-xs text-[var(--on-surface-variant)] leading-relaxed">
+              Perpanjang masa aktif <strong>{quickConfirmState.tenant.name}</strong> sebesar{' '}
+              <strong>{quickConfirmState.label}</strong>?
+            </p>
+            <div className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 text-xs space-y-1 tabular-nums">
+              <div>
+                Sebelum: <strong>{formatDateId(quickConfirmState.tenant.subscription.expires_at)}</strong>
+              </div>
+              <div>
+                Sesudah:{' '}
+                <strong className="text-[var(--success)]">
+                  {formatDateId(computePreviewExpiry(quickConfirmState.tenant, quickConfirmState.days).toISOString())}
+                </strong>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickConfirmState(null)}
+                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={busyTenantId === quickConfirmState.tenant.id}
+                onClick={async () => {
+                  const ok = await patchTenant(
+                    quickConfirmState.tenant,
+                    { extend_days: quickConfirmState.days },
+                    `Masa aktif diperpanjang ${quickConfirmState.label}.`
+                  );
+                  if (ok) setQuickConfirmState(null);
+                }}
+                className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                Ya, Perpanjang
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+
+      {/* Native <dialog> for Duration Adjustment / Reduction / Manual Expiry Date */}
+      <dialog
+        ref={durationDialogRef}
+        aria-labelledby="duration-dialog-title"
+        onClose={() => setDurationModalTenant(null)}
+        className="m-auto w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
+      >
+        {durationModalTenant && (
+          <form onSubmit={handleSubmitDuration} className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="duration-dialog-title" className="text-base font-semibold">
+                  Atur / Koreksi Masa Langganan
+                </h2>
+                <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
+                  {durationModalTenant.name} · Saat ini:{' '}
+                  {formatDateId(durationModalTenant.subscription.expires_at)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup dialog atur durasi"
+                onClick={() => setDurationModalTenant(null)}
+                className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setDurationMode('days');
+                  setDurationWarning(null);
+                }}
+                className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
+                  durationMode === 'days'
+                    ? 'bg-[var(--primary)] text-[var(--on-primary)]'
+                    : 'text-[var(--on-surface-variant)]'
+                }`}
+              >
+                Tambah / Kurangi Hari
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDurationMode('date');
+                  setDurationWarning(null);
+                }}
+                className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
+                  durationMode === 'date'
+                    ? 'bg-[var(--primary)] text-[var(--on-primary)]'
+                    : 'text-[var(--on-surface-variant)]'
+                }`}
+              >
+                Tanggal Manual
+              </button>
+            </div>
+
+            {durationMode === 'days' ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {[-365, -30, -7, 7, 30, 365].map(preset => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setAdjustDaysInput(String(preset));
+                        setDurationWarning(null);
+                      }}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-mono cursor-pointer ${
+                        preset < 0
+                          ? 'border-[var(--error)]/40 text-[var(--error)] hover:bg-[var(--error-container)]'
+                          : 'border-[var(--outline-variant)] hover:border-[var(--primary)]'
+                      }`}
+                    >
+                      {preset > 0 ? `+${preset}` : preset} hr
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="adjust-days-input" className="block text-xs font-medium">
+                    Jumlah hari (gunakan tanda minus untuk mengurangi)
+                  </label>
+                  <input
+                    id="adjust-days-input"
+                    type="text"
+                    inputMode="numeric"
+                    value={adjustDaysInput}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (/^-?\d*$/.test(raw)) {
+                        setAdjustDaysInput(raw);
+                        setDurationWarning(null);
+                      } else {
+                        setDurationWarning('Hanya angka bulat dan tanda minus (-) yang diizinkan.');
+                      }
+                    }}
+                    className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+                {Number.isInteger(Number(adjustDaysInput)) && Number(adjustDaysInput) !== 0 && (
+                  <p className="text-xs text-[var(--on-surface-variant)] tabular-nums">
+                    Estimasi tanggal baru:{' '}
+                    <strong className="text-[var(--on-surface)]">
+                      {formatDateId(
+                        computePreviewExpiry(durationModalTenant, Number(adjustDaysInput)).toISOString()
+                      )}
+                    </strong>
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <label htmlFor="manual-expiry-date" className="block text-xs font-medium">
+                  Tanggal Berakhir Masa Aktif (UTC)
+                </label>
+                <input
+                  id="manual-expiry-date"
+                  type="date"
+                  value={manualExpiryDate}
+                  onChange={e => {
+                    setManualExpiryDate(e.target.value);
+                    setDurationWarning(null);
+                  }}
+                  className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            {durationWarning && (
+              <p role="alert" className="text-xs text-[var(--error)]">
+                {durationWarning}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDurationModalTenant(null)}
+                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={busyTenantId === durationModalTenant.id}
+                className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                Simpan Durasi
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
+      {/* Native <dialog> for Permanent Tenant Deletion */}
+      <dialog
+        ref={deleteDialogRef}
+        aria-labelledby="delete-tenant-title"
+        onClose={() => {
+          if (!deletingTenant) setDeleteModalTenant(null);
+        }}
+        className="m-auto w-full max-w-md rounded-xl border border-[var(--error)]/50 bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/70"
+      >
+        {deleteModalTenant && (
+          <form onSubmit={handleDeleteTenantPermanent} className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2 text-[var(--error)]">
+                <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <h2 id="delete-tenant-title" className="text-base font-semibold">
+                  Hapus Toko Permanen
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingTenant}
+                aria-label="Tutup dialog hapus toko"
+                onClick={() => setDeleteModalTenant(null)}
+                className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-[var(--error)]/30 bg-[var(--error-container)]/50 p-3 text-xs text-[var(--on-error-container)] space-y-1">
+              <p className="font-semibold">
+                Tindakan ini TIDAK DAPAT dibatalkan.
+              </p>
+              <p>
+                Seluruh {deleteModalTenant.outlet_count} cabang, {deleteModalTenant.staff_count} staf,
+                produk, transaksi, member, dan sesi milik{' '}
+                <strong>{deleteModalTenant.name}</strong> akan dihapus permanen.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="delete-tenant-confirm-slug" className="block text-xs font-medium">
+                Ketik slug <span className="font-mono text-[var(--error)]">{deleteModalTenant.slug}</span> untuk konfirmasi:
+              </label>
+              <input
+                id="delete-tenant-confirm-slug"
+                type="text"
+                autoComplete="off"
+                value={deleteConfirmSlug}
+                onChange={e => setDeleteConfirmSlug(e.target.value)}
+                placeholder={deleteModalTenant.slug}
+                disabled={deletingTenant}
+                className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 font-mono text-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingTenant}
+                onClick={() => setDeleteModalTenant(null)}
+                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={deletingTenant || deleteConfirmSlug.trim() !== deleteModalTenant.slug}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--error)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {deletingTenant ? 'Menghapus…' : 'Hapus Permanen'}
+              </button>
+            </div>
+          </form>
         )}
       </dialog>
     </main>
