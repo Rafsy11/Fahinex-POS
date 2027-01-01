@@ -2412,6 +2412,8 @@ mod tests {
                     plan_tier: None,
                     plan_label: None,
                     subscription_state: None,
+                    catalog_expected_total: None,
+                    catalog_incomplete: false,
                 },
                 vec![LocalProductInput {
                     id: prod_id,
@@ -2429,8 +2431,11 @@ mod tests {
                         min_qty: 3.0,
                         tier_price: 68000.0,
                         name: "Grosir 3+".to_string(),
+                        starts_at: None,
+                        expires_at: None,
                     }],
                     active_discount: None,
+                    image_version: None,
                     updated_at: None,
                 }],
                 vec![],
@@ -2553,6 +2558,7 @@ mod tests {
                 effective_stock: if i < 5 { 2 } else { 20 },
                 pricing_tiers: vec![],
                 active_discount: None,
+                image_version: None,
                 updated_at: None,
             })
             .collect();
@@ -2576,6 +2582,8 @@ mod tests {
                     plan_tier: None,
                     plan_label: None,
                     subscription_state: None,
+                    catalog_expected_total: None,
+                    catalog_incomplete: false,
                 },
                 products,
                 vec![],
@@ -2784,6 +2792,9 @@ mod tests {
             conflict_count: 0,
             retried_count: 0,
             catalog_refreshed: false,
+            catalog_synced_count: 0,
+            catalog_expected_total: None,
+            catalog_incomplete: false,
             message: String::new(),
         })));
         assert!(!state.bg_sync_in_flight);
@@ -2885,6 +2896,9 @@ mod tests {
             conflict_count: 0,
             retried_count: 0,
             catalog_refreshed: false,
+            catalog_synced_count: 0,
+            catalog_expected_total: None,
+            catalog_incomplete: false,
             message: String::new(),
         })));
 
