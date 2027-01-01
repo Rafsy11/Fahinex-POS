@@ -4,12 +4,8 @@ import { readFile, readdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PGlite } from '@electric-sql/pglite';
-import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
-import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
-import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
-import NativePg from 'pg';
 import { NextRequest } from 'next/server';
+import { openIsolatedTestDb } from './helpers/isolated-pg';
 import { migrate } from '../scripts/migrate.mjs';
 import { verifyUpgrade } from '../scripts/verify-upgrade.mjs';
 import { assertSchemaReady } from '../scripts/assert-schema.mjs';
@@ -31,28 +27,7 @@ import { GET as dailySummary } from '../app/api/sales/daily-summary/route';
 import { jakartaDate } from '../lib/date';
 
 test('P0 remediation: shift cash, OPEX drawer linkage, transfer summary, void/retur, schema assertion, and >1000 SKU pagination', async (t) => {
-  const nativeUrl = process.env.POS_TEST_DATABASE_URL;
-  if (nativeUrl && !/^\/pos_test_[a-z0-9_]+$/.test(new URL(nativeUrl).pathname)) {
-    throw new Error('Use an empty pos_test_* database only.');
-  }
-  const nativePool = nativeUrl ? new NativePg.Pool({ connectionString: nativeUrl, max: 12 }) : null;
-  const nativeClient = nativePool ? await nativePool.connect() : null;
-  const pg = nativeClient
-    ? {
-        async query(sql: string, params?: unknown[]) {
-          const r = await nativeClient.query(sql, params);
-          return { rows: r.rows, affectedRows: r.rowCount };
-        },
-        async exec(sql: string) {
-          const r = await nativeClient.query(sql);
-          return (Array.isArray(r) ? r : [r]).map(item => ({ rows: item.rows, affectedRows: item.rowCount }));
-        },
-        async close() {
-          nativeClient.release();
-          await nativePool!.end();
-        },
-      }
-    : new PGlite({ extensions: { uuid_ossp, pgcrypto, pg_trgm } });
+  const { nativePool, pg } = await openIsolatedTestDb('p0');
   const client = {
     async query(sql: string, params?: unknown[]) {
       const result = params?.length ? await pg.query(sql, params) : (await pg.exec(sql)).at(-1)!;

@@ -4,11 +4,8 @@ import { readFile, readdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PGlite } from '@electric-sql/pglite';
-import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
-import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
-import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { NextRequest } from 'next/server';
+import { openIsolatedTestDb } from './helpers/isolated-pg';
 import { migrate } from '../scripts/migrate.mjs';
 import { verifyUpgrade } from '../scripts/verify-upgrade.mjs';
 import { db } from '../lib/db';
@@ -23,22 +20,13 @@ import { GET as consignments } from '../app/api/consignment/ledger/route';
 import { POST as login } from '../app/api/auth/login/route';
 import { POST as logout } from '../app/api/auth/logout/route';
 import { proxy } from '../proxy';
-import NativePg from 'pg';
 import { POST as openShift } from '../app/api/cashier-sessions/open/route';
 import { PATCH as patchSettings } from '../app/api/store-settings/route';
 import { signAiConfirmationToken } from '../lib/ai/confirmation';
 import { DEFAULT_OUTLET_ID, DEFAULT_TENANT_ID } from '../lib/tenant';
 
 test('upgrade preserves existing rows; financial routes keep ledger invariants', async (t) => {
-  const nativeUrl = process.env.POS_TEST_DATABASE_URL;
-  if (nativeUrl && !/^\/pos_test_[a-z0-9_]+$/.test(new URL(nativeUrl).pathname)) throw new Error('Use an empty pos_test_* database only.');
-  const nativePool = nativeUrl ? new NativePg.Pool({ connectionString: nativeUrl, max: 12 }) : null;
-  const nativeClient = nativePool ? await nativePool.connect() : null;
-  const pg = nativeClient ? {
-    async query(sql: string, params: unknown[]) { const r = await nativeClient.query(sql, params); return { rows: r.rows, affectedRows: r.rowCount }; },
-    async exec(sql: string) { const r = await nativeClient.query(sql); return (Array.isArray(r) ? r : [r]).map(item => ({ rows: item.rows, affectedRows: item.rowCount })); },
-    async close() { nativeClient.release(); await nativePool!.end(); },
-  } : new PGlite({ extensions: { uuid_ossp, pgcrypto, pg_trgm } });
+  const { nativePool, pg } = await openIsolatedTestDb('integrity');
   const client = {
     async query(sql: string, params?: unknown[]) {
       const result = params?.length ? await pg.query(sql, params) : (await pg.exec(sql)).at(-1)!;
