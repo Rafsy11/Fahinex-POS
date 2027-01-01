@@ -175,7 +175,20 @@ jobs:
           '
 
       - name: Build Tauri desktop bundle (signed updater)
-        if: steps.signing.outputs.updater == 'true'
+        if: steps.signing.outputs.updater == 'true' && !(matrix.os == 'macos-latest' && steps.signing.outputs.apple == 'true')
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
+        env:
+          FAHINEX_DEFAULT_SERVER_URL: ${{ vars['FAHINEX_DEFAULT_SERVER_URL'] || secrets['FAHINEX_DEFAULT_SERVER_URL'] }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets['TAURI_SIGNING_PRIVATE_KEY'] }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets['TAURI_SIGNING_PRIVATE_KEY_PASSWORD'] }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars['TAURI_SIGNING_PUBLIC_KEY'] || secrets['TAURI_SIGNING_PUBLIC_KEY'] }}
+        with:
+          projectPath: desktop
+          updaterJsonPreferNsis: true
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.ci.conf.json
+
+      - name: Build Tauri desktop bundle (signed updater + macOS codesign)
+        if: steps.signing.outputs.updater == 'true' && matrix.os == 'macos-latest' && steps.signing.outputs.apple == 'true'
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           FAHINEX_DEFAULT_SERVER_URL: ${{ vars['FAHINEX_DEFAULT_SERVER_URL'] || secrets['FAHINEX_DEFAULT_SERVER_URL'] }}
@@ -197,7 +210,17 @@ jobs:
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.ci.conf.json
 
       - name: Build Tauri desktop bundle (standard without updater artifacts)
-        if: steps.signing.outputs.updater != 'true'
+        if: steps.signing.outputs.updater != 'true' && !(matrix.os == 'macos-latest' && steps.signing.outputs.apple == 'true')
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
+        env:
+          FAHINEX_DEFAULT_SERVER_URL: ${{ vars['FAHINEX_DEFAULT_SERVER_URL'] || secrets['FAHINEX_DEFAULT_SERVER_URL'] }}
+        with:
+          projectPath: desktop
+          updaterJsonPreferNsis: true
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Build Tauri desktop bundle (standard without updater artifacts + macOS codesign)
+        if: steps.signing.outputs.updater != 'true' && matrix.os == 'macos-latest' && steps.signing.outputs.apple == 'true'
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           FAHINEX_DEFAULT_SERVER_URL: ${{ vars['FAHINEX_DEFAULT_SERVER_URL'] || secrets['FAHINEX_DEFAULT_SERVER_URL'] }}
