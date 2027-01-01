@@ -1,12 +1,12 @@
 "use client";
 
 import React, { useState, useCallback, useMemo } from 'react';
-import { Truck, History, Tag, Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Truck, History, Tag, Loader2, ChevronLeft, ChevronRight, AlertCircle } from 'lucide-react';
 import type { ConsignmentSummary, ConsignmentLog, ProcurementItem } from '@/types/api';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 
 interface TabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -24,6 +24,7 @@ export function ConsignmentTab({ onToast }: TabProps) {
   const [consignmentSummary, setConsignmentSummary] = useState<ConsignmentSummary[]>([]);
   const [consignmentLogs, setConsignmentLogs] = useState<ConsignmentLog[]>([]);
   const [loadingConsignment, setLoadingConsignment] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [settleSupplier, setSettleSupplier] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [supplierFilter, setSupplierFilter] = useState('all');
@@ -32,19 +33,38 @@ export function ConsignmentTab({ onToast }: TabProps) {
 
   const fetchConsignmentData = useCallback(async () => {
     setLoadingConsignment(true);
+    setLoadError('');
     try {
       const [sumRes, logRes] = await Promise.all([
         fetch('/api/consignment/ledger?summary=true'),
         fetch('/api/consignment/ledger'),
       ]);
+      if (sumRes.status === 401 || logRes.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
+        return;
+      }
       if (sumRes.ok && logRes.ok) {
-        const sumData = await sumRes.json();
-        const logData = await logRes.json();
+        const sumData = await sumRes.json().catch(() => ({}));
+        const logData = await logRes.json().catch(() => ({}));
         setConsignmentSummary(sumData.summary || []);
         setConsignmentLogs(logData.logs || []);
+      } else {
+        const failedRes = !sumRes.ok ? sumRes : logRes;
+        const errData = await failedRes.json().catch(() => ({}));
+        const msg = extractHttpResponseError(
+          failedRes,
+          errData,
+          'Gagal memuat data konsinyasi.'
+        ).message;
+        setLoadError(msg);
+        onToast(msg, 'error');
       }
     } catch {
-      onToast('Gagal memuat data konsinyasi.', 'error');
+      const msg = 'Koneksi ke server terputus. Periksa jaringan Anda.';
+      setLoadError(msg);
+      onToast(msg, 'error');
     } finally {
       setLoadingConsignment(false);
     }
@@ -68,10 +88,10 @@ export function ConsignmentTab({ onToast }: TabProps) {
         fetchConsignmentData();
       } else {
         const err = await res.json().catch(() => ({}));
-        onToast(extractApiError(err, 'Gagal melunasi setoran.').message, 'error');
+        onToast(extractHttpResponseError(res, err, 'Gagal melunasi setoran.').message, 'error');
       }
     } catch {
-      onToast('Koneksi database bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setSaving(false);
       setSettleSupplier(null);
@@ -115,6 +135,18 @@ export function ConsignmentTab({ onToast }: TabProps) {
         {loadingConsignment ? (
           <div className="flex items-center justify-center py-12 text-on-surface-variant text-xs">
             <Loader2 size={18} className="animate-spin mr-2" aria-hidden="true" /> Memuat...
+          </div>
+        ) : loadError && consignmentSummary.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center justify-center py-10 px-4 text-center gap-2 text-xs">
+            <AlertCircle size={20} className="text-error" aria-hidden="true" />
+            <p className="text-on-surface font-medium">{loadError}</p>
+            <button
+              type="button"
+              onClick={fetchConsignmentData}
+              className="px-3 py-1.5 rounded-lg bg-surface-container-highest hover:bg-surface-container-high border border-outline-variant text-on-surface font-semibold cursor-pointer"
+            >
+              Muat Ulang
+            </button>
           </div>
         ) : consignmentSummary.length === 0 ? (
           <div className="text-center py-12 text-on-surface-variant text-xs">
@@ -213,6 +245,18 @@ export function ConsignmentTab({ onToast }: TabProps) {
           {loadingConsignment ? (
             <div className="flex items-center justify-center h-48 text-on-surface-variant text-xs">
               <Loader2 size={20} className="animate-spin mr-2" aria-hidden="true" /> Memuat mutasi konsinyasi...
+            </div>
+          ) : loadError && consignmentLogs.length === 0 ? (
+            <div role="alert" className="flex flex-col items-center justify-center h-48 px-4 text-center gap-2 text-xs">
+              <AlertCircle size={22} className="text-error" aria-hidden="true" />
+              <p className="text-sm font-medium text-on-surface">{loadError}</p>
+              <button
+                type="button"
+                onClick={fetchConsignmentData}
+                className="px-3.5 py-2 rounded-lg bg-surface-container-highest hover:bg-surface-container-high border border-outline-variant text-on-surface font-semibold cursor-pointer"
+              >
+                Muat Ulang
+              </button>
             </div>
           ) : filteredLogs.length === 0 ? (
             <div className="flex items-center justify-center h-48 text-on-surface-variant text-sm px-4 text-center">
@@ -374,21 +418,33 @@ export function ProcurementTab({ onToast }: TabProps) {
   const { settings: storeSettings } = useStoreSettings();
   const [procurementItems, setProcurementItems] = useState<ProcurementItem[]>([]);
   const [loadingProcurement, setLoadingProcurement] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [totalEstimatedCost, setTotalEstimatedCost] = useState(0);
 
   const fetchProcurementList = useCallback(async () => {
     setLoadingProcurement(true);
+    setLoadError('');
     try {
       const res = await fetch('/api/products/procurement-list');
+      if (res.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setProcurementItems(data.items || []);
         setTotalEstimatedCost(Number(data.total_estimated_cost || 0));
       } else {
-        onToast('Gagal memuat daftar kulakan.', 'error');
+        const msg = extractHttpResponseError(res, data, 'Gagal memuat daftar kulakan.').message;
+        setLoadError(msg);
+        onToast(msg, 'error');
       }
     } catch {
-      onToast('Koneksi bermasalah saat memuat daftar kulakan.', 'error');
+      const msg = 'Koneksi ke server terputus. Periksa jaringan Anda.';
+      setLoadError(msg);
+      onToast(msg, 'error');
     } finally {
       setLoadingProcurement(false);
     }
@@ -451,6 +507,18 @@ export function ProcurementTab({ onToast }: TabProps) {
           {loadingProcurement ? (
             <div className="flex items-center justify-center py-16 text-on-surface-variant text-xs">
               <Loader2 size={20} className="animate-spin mr-2" aria-hidden="true" /> Menghitung kebutuhan belanja...
+            </div>
+          ) : loadError && procurementItems.length === 0 ? (
+            <div role="alert" className="flex flex-col items-center justify-center py-16 px-4 text-center gap-2 text-xs">
+              <AlertCircle size={22} className="text-error" aria-hidden="true" />
+              <p className="text-sm font-medium text-on-surface">{loadError}</p>
+              <button
+                type="button"
+                onClick={fetchProcurementList}
+                className="px-3.5 py-2 rounded-lg bg-surface-container-highest hover:bg-surface-container-high border border-outline-variant text-on-surface font-semibold cursor-pointer"
+              >
+                Muat Ulang
+              </button>
             </div>
           ) : procurementItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-on-surface-variant text-center gap-1">

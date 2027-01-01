@@ -10,6 +10,20 @@ import { validateProofImageDataUrl } from '@/lib/pos/validate-proof-image';
 const ALLOWED_MOVEMENT_TYPES = new Set(['restock', 'adjustment', 'damaged', 'expired', 'stolen']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+class StockBusinessError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'StockBusinessError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 export async function POST(req: Request) {
   const forbidden = requireRole(req, STOCK_OPERATOR_ROLES);
   if (forbidden) return forbidden;
@@ -24,8 +38,18 @@ export async function POST(req: Request) {
   const userId = req.headers.get('x-user-id') ?? undefined;
   const userRole = req.headers.get('x-user-role') ?? '';
 
+  let body: Record<string, unknown>;
   try {
-    const body = await req.json();
+    const rawBody: unknown = await req.json();
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return apiError('bad_request', 'Payload penyesuaian stok tidak valid.', 400);
+    }
+    body = rawBody as Record<string, unknown>;
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
+
+  try {
     const {
       productId: rawProductId,
       movementType,
@@ -34,11 +58,11 @@ export async function POST(req: Request) {
       nearestExpiryDate,
       proofImageData,
       proof_image_data,
-    } = body ?? {};
-    const productId = parseUuidParam(rawProductId);
+    } = body;
+    const productId = parseUuidParam(rawProductId as string | null | undefined);
     const parsedQty = Number(qtyChange);
 
-    if (!productId || !movementType || !Number.isFinite(parsedQty) || parsedQty === 0) {
+    if (!productId || typeof movementType !== 'string' || !movementType || !Number.isFinite(parsedQty) || parsedQty === 0) {
       return apiError('bad_request', 'Parameter tidak lengkap atau tidak valid.', 400);
     }
 
@@ -84,21 +108,37 @@ export async function POST(req: Request) {
       inTx = true;
 
       const prodRes = await client.query(
-        'SELECT name, stock_qty, unit, cost_price FROM warung.products WHERE id = $1 AND is_active = true FOR UPDATE',
+        'SELECT name, stock_qty, unit, cost_price, is_active FROM warung.products WHERE id = $1 FOR UPDATE',
         [productId]
       );
       if (prodRes.rows.length === 0) {
-        throw new Error('Produk tidak ditemukan atau tidak aktif.');
+        throw new StockBusinessError('product_not_found', 'Produk tidak ditemukan.', 404, {
+          product_id: productId,
+        });
       }
 
       const productName = String(prodRes.rows[0].name);
+      if (!prodRes.rows[0].is_active) {
+        throw new StockBusinessError(
+          'product_inactive',
+          `Produk "${productName}" sudah dinonaktifkan dan stoknya tidak dapat diubah.`,
+          409,
+          { product_id: productId, name: productName }
+        );
+      }
+
       const currentStock = Number(prodRes.rows[0].stock_qty);
       const unit = String(prodRes.rows[0].unit || 'pcs');
       const costPrice = Number(prodRes.rows[0].cost_price) || 0;
       const newStock = currentStock + finalQtyChange;
 
       if (newStock < 0) {
-        throw new Error(`Stok tidak mencukupi untuk melakukan penyesuaian. Stok saat ini: ${currentStock} ${unit}`);
+        throw new StockBusinessError(
+          'insufficient_stock',
+          `Stok tidak mencukupi untuk melakukan penyesuaian. Stok saat ini: ${currentStock} ${unit}`,
+          409,
+          { product_id: productId, available: currentStock, requested: Math.abs(finalQtyChange) }
+        );
       }
 
       if (cleanedExpiry) {
@@ -186,8 +226,11 @@ export async function POST(req: Request) {
       if (inTx) {
         await client.query('ROLLBACK').catch(() => {});
       }
-      const error = e as Error;
-      return apiError('transaction_failed', error.message || 'Gagal menyimpan perubahan stok.', 400);
+      if (e instanceof StockBusinessError) {
+        return apiError(e.code, e.message, e.status, e.details);
+      }
+      console.error('Error adjusting stock tx:', e);
+      return apiError('internal_error', 'Gagal menyimpan perubahan stok.', 500);
     } finally {
       client.release();
     }

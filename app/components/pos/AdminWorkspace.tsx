@@ -26,7 +26,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { PricingTier } from '@/types/api';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import {
   LOYALTY_SETTINGS_EVENT,
   LOYALTY_SETTINGS_STORAGE_KEY,
@@ -159,7 +159,7 @@ type AdminTab =
 const OWNER_ONLY_TABS: ReadonlySet<AdminTab> = new Set(['accounting', 'staff', 'audit', 'settings']);
 
 interface AdminWorkspaceProps {
-  onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  onToast: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void;
   scannedBarcode?: { code: string; timestamp: number } | null;
   initialTab?: 'products' | 'settings' | 'staff' | 'procurement';
   userRole?: string;
@@ -236,7 +236,7 @@ export default function AdminWorkspace({
     try {
       const res = await fetch('/api/loyalty/settings', { cache: 'no-store' });
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data?.program && typeof data.program.enabled === 'boolean') {
         const nextEnabled = Boolean(data.program.enabled);
         setLoyaltyEnabled(nextEnabled);
@@ -401,16 +401,17 @@ export default function AdminWorkspace({
 
       const res = await fetch(url);
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setProducts(data.items || []);
         setTotalProductsCount(
           data.total !== undefined ? Number(data.total) : data.items ? data.items.length : 0
         );
       } else {
-        onToast('Gagal memuat produk.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal memuat produk.').message, 'error');
       }
     } catch {
-      onToast('Koneksi database bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setLoading(false);
     }
@@ -429,13 +430,16 @@ export default function AdminWorkspace({
     try {
       const res = await fetch(`/api/products/${prod.id}/tiers`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setProductTiers(data.tiers || []);
       } else {
-        setTiersError('Gagal memuat detail tingkatan harga.');
+        const err = await res.json().catch(() => ({}));
+        setTiersError(
+          extractHttpResponseError(res, err, 'Gagal memuat detail tingkatan harga.').message
+        );
       }
     } catch {
-      setTiersError('Koneksi internet atau server terganggu.');
+      setTiersError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoadingTiers(false);
     }
@@ -488,10 +492,12 @@ export default function AdminWorkspace({
         fetchProducts();
       } else {
         const err = await res.json().catch(() => ({}));
-        setTiersError(extractApiError(err, 'Gagal menyimpan tingkatan harga.').message);
+        setTiersError(
+          extractHttpResponseError(res, err, 'Gagal menyimpan tingkatan harga.').message
+        );
       }
     } catch {
-      setTiersError('Koneksi database bermasalah.');
+      setTiersError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSavingTiers(false);
     }

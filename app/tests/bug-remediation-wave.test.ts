@@ -32,7 +32,7 @@ test('BUG-01 & BUG-02: error handlers use extractApiError and ToastProvider guar
     'app/components/ui/ToastProvider.tsx',
   ]) {
     const src = readRepoFile(file);
-    assert.match(src, /extractApiError/, `${file} must normalize API errors via extractApiError`);
+    assert.match(src, /extract(?:Api|HttpResponse)Error/, `${file} must normalize API errors via extractApiError/extractHttpResponseError`);
   }
 
   const toastSrc = readRepoFile('app/components/ui/ToastProvider.tsx');

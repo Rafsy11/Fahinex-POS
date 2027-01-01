@@ -28,6 +28,7 @@ import { classifyStockLevel, getStockAlertBadgeMeta } from '@/lib/pos/stock-aler
 import { jakartaDate } from '@/lib/date';
 import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import { compressProofImage } from '@/lib/pos/compress-proof-image';
+import { extractHttpResponseError } from '@/lib/api/client';
 import ExpiryAlertModal, { type ExpiringProductItem } from '@/components/pos/ExpiryAlertModal';
 import LowStockAlertModal from '@/components/pos/LowStockAlertModal';
 import ModalDialog from '@/components/ui/ModalDialog';
@@ -304,19 +305,32 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
         fetch('/api/discounts', { cache: 'no-store' }),
         fetch('/api/discounts/proposals', { cache: 'no-store' }),
       ]);
-      if (!prodRes.ok) {
-        setError('Gagal memuat status stok gudang. Coba muat ulang.');
+      if (prodRes.status === 401 || expRes.status === 401 || discRes.status === 401 || propRes.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
         return;
       }
-      const prodData = await prodRes.json();
+      if (!prodRes.ok) {
+        const prodErr = await prodRes.json().catch(() => ({}));
+        setError(
+          extractHttpResponseError(
+            prodRes,
+            prodErr,
+            'Gagal memuat status stok gudang. Coba muat ulang.'
+          ).message
+        );
+        return;
+      }
+      const prodData = await prodRes.json().catch(() => ({}));
       setProducts(Array.isArray(prodData.items) ? prodData.items : []);
 
       if (expRes.ok) {
-        const expData = await expRes.json();
+        const expData = await expRes.json().catch(() => ({}));
         setExpiringItems(Array.isArray(expData.items) ? expData.items : []);
       }
       if (discRes.ok) {
-        const discData = await discRes.json();
+        const discData = await discRes.json().catch(() => ({}));
         const visibleDiscounts = (Array.isArray(discData.items) ? discData.items : []).filter(
           (d: ActiveProductDiscount) =>
             d.discount_type === 'product' || d.discount_type === 'category'
@@ -324,11 +338,11 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
         setDiscounts(visibleDiscounts);
       }
       if (propRes.ok) {
-        const propData = await propRes.json();
+        const propData = await propRes.json().catch(() => ({}));
         setProposals(Array.isArray(propData.items) ? propData.items : []);
       }
     } catch {
-      setError('Koneksi ke server terputus. Periksa jaringan.');
+      setError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoading(false);
     }
@@ -496,7 +510,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setRestockError(data?.error?.message || 'Gagal mencatat stok masuk.');
+        setRestockError(extractHttpResponseError(res, data, 'Gagal mencatat stok masuk.').message);
         return;
       }
       showToast(
@@ -507,7 +521,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
       setRestockProof(null);
       await loadInventory();
     } catch {
-      setRestockError('Koneksi ke server bermasalah.');
+      setRestockError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setRestockBusy(false);
     }
@@ -548,7 +562,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setNpError(data?.error?.message || 'Gagal menyimpan barang baru.');
+        setNpError(extractHttpResponseError(res, data, 'Gagal menyimpan barang baru.').message);
         return;
       }
       showToast(
@@ -569,7 +583,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
       setNpProof(null);
       await loadInventory();
     } catch {
-      setNpError('Koneksi ke server bermasalah.');
+      setNpError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setNpBusy(false);
     }
@@ -626,7 +640,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setPropError(data?.error?.message || 'Gagal mengirim pengajuan diskon.');
+        setPropError(extractHttpResponseError(res, data, 'Gagal mengirim pengajuan diskon.').message);
         return;
       }
       showToast('Pengajuan diskon berhasil dikirim ke Pemilik.', 'success');

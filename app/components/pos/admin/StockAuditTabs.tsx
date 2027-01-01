@@ -5,6 +5,7 @@ import { Scale, History, X, AlertCircle, Loader2, ArrowRight, RefreshCw, Search,
 import type { Product } from '../AdminWorkspace';
 import type { ShrinkageSummary } from '@/types/api';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
+import { extractHttpResponseError } from '@/lib/api/client';
 import ModalDialog from '@/components/ui/ModalDialog';
 import BulkStockOpnamePanel from './BulkStockOpnamePanel';
 
@@ -90,7 +91,7 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
     try {
       const res = await fetch('/api/products/stock-movements');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         const items: StockMovement[] = (data.items || []).filter(
           (m: StockMovement) => m.movement_type !== 'sale'
         );
@@ -118,7 +119,7 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
       try {
         const res = await fetch(`/api/products?search=${encodeURIComponent(adjustSearch)}&limit=8`);
         if (res.ok) {
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           setAdjustSuggestions(data.items || []);
         }
       } catch {
@@ -199,11 +200,11 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
         onStockAdjusted?.();
         void fetchRecentAdjustments();
       } else {
-        const err = await res.json();
-        setAdjustError(err.error?.message || 'Gagal menyesuaikan stok.');
+        const err = await res.json().catch(() => ({}));
+        setAdjustError(extractHttpResponseError(res, err, 'Gagal menyesuaikan stok.').message);
       }
     } catch {
-      setAdjustError('Koneksi database bermasalah.');
+      setAdjustError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSaving(false);
     }
@@ -651,12 +652,14 @@ export function StockHistoryTab({ onToast }: StockHistoryTabProps) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setProofError(data?.error?.message || 'Gagal memuat foto bukti penerimaan.');
+        setProofError(
+          extractHttpResponseError(res, data, 'Gagal memuat foto bukti penerimaan.').message
+        );
         return;
       }
       setProofPreview(data);
     } catch {
-      setProofError('Koneksi bermasalah saat memuat foto bukti.');
+      setProofError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoadingProof(false);
     }
@@ -682,15 +685,16 @@ export function StockHistoryTab({ onToast }: StockHistoryTabProps) {
 
       const res = await fetch(`/api/products/stock-movements?${qs.toString()}`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         const items: StockMovement[] = Array.isArray(data.items) ? data.items : [];
         setMovements(items);
         setTotalMovements(typeof data.total === 'number' ? data.total : items.length);
       } else {
-        onToast('Gagal memuat riwayat stok.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal memuat riwayat stok.').message, 'error');
       }
     } catch {
-      onToast('Koneksi database bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setLoadingMovements(false);
     }
@@ -701,7 +705,7 @@ export function StockHistoryTab({ onToast }: StockHistoryTabProps) {
     try {
       const res = await fetch('/api/products/shrinkage-summary');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setShrinkageSummary(data.summary || []);
       }
     } catch {

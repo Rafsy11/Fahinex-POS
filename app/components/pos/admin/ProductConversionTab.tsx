@@ -7,6 +7,7 @@ import { RefreshCw, Scale, Plus, AlertCircle, Loader2, Trash2 } from 'lucide-rea
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ProductSearchCombobox from '@/components/ui/ProductSearchCombobox';
 import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
+import { extractHttpResponseError } from '@/lib/api/client';
 import { Product } from '../AdminWorkspace';
 
 interface ProductConversionTabProps {
@@ -55,13 +56,14 @@ export default function ProductConversionTab({
     try {
       const res = await fetch('/api/products/conversion-map');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setConversionMaps(data.items || []);
       } else {
-        onToast('Gagal memuat peta konversi.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal memuat peta konversi.').message, 'error');
       }
     } catch {
-      onToast('Koneksi bermasalah saat memuat peta konversi.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setLoadingConversionMaps(false);
     }
@@ -142,11 +144,11 @@ export default function ProductConversionTab({
         void fetchProducts();
         void fetchConversionMaps();
       } else {
-        const err = await res.json();
-        setConvertError(err.error?.message || 'Gagal memproses konversi.');
+        const err = await res.json().catch(() => ({}));
+        setConvertError(extractHttpResponseError(res, err, 'Gagal memproses konversi.').message);
       }
     } catch {
-      setConvertError('Koneksi database bermasalah.');
+      setConvertError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSaving(false);
     }
@@ -186,11 +188,11 @@ export default function ProductConversionTab({
         setMapAutoConvert(true);
         void fetchConversionMaps();
       } else {
-        const err = await res.json();
-        setMapError(err.error?.message || err.error || 'Gagal menyimpan peta konversi.');
+        const err = await res.json().catch(() => ({}));
+        setMapError(extractHttpResponseError(res, err, 'Gagal menyimpan peta konversi.').message);
       }
     } catch {
-      setMapError('Koneksi database bermasalah.');
+      setMapError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSaving(false);
     }
@@ -233,11 +235,11 @@ export default function ProductConversionTab({
         void fetchProducts();
         void fetchConversionMaps();
       } else {
-        const err = await res.json();
-        onToast(err.error?.message || 'Gagal memproses konversi.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal memproses konversi.').message, 'error');
       }
     } catch {
-      onToast('Koneksi database bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setSaving(false);
     }
@@ -256,10 +258,11 @@ export default function ProductConversionTab({
         onToast('Peta konversi berhasil dihapus.', 'success');
         void fetchConversionMaps();
       } else {
-        onToast('Gagal menghapus peta konversi.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal menghapus peta konversi.').message, 'error');
       }
     } catch {
-      onToast('Koneksi bermasalah saat menghapus.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setDeletingMap(false);
       setDeleteTargetId(null);

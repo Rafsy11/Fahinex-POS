@@ -34,6 +34,59 @@ export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
 }
 
 /**
+ * Returns a standardized Indonesian fallback message for common HTTP status codes.
+ *
+ * @param status - HTTP response status code.
+ * @param defaultMessage - Optional fallback message for unhandled statuses.
+ * @returns Human-readable localized error message.
+ * @example
+ * const msg = getHttpStatusFallbackMessage(402);
+ */
+export function getHttpStatusFallbackMessage(
+  status: number,
+  defaultMessage?: string
+): string {
+  if (status === 401) {
+    return 'Sesi Anda telah berakhir. Silakan masuk kembali.';
+  }
+  if (status === 402) {
+    return 'Masa langganan toko telah berakhir. Hubungi pemilik toko untuk memperpanjang.';
+  }
+  if (status === 403) {
+    return 'Akses ditolak. Anda tidak memiliki izin untuk tindakan ini.';
+  }
+  if (status === 429) {
+    return 'Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.';
+  }
+  if (status >= 500) {
+    return 'Terjadi gangguan sementara pada server. Silakan coba beberapa saat lagi.';
+  }
+  return defaultMessage || `Permintaan gagal (HTTP ${status}).`;
+}
+
+/**
+ * Extracts a normalized API error from an HTTP response and parsed JSON payload,
+ * applying status-aware Indonesian fallback copy when the response body lacks a message.
+ *
+ * @param res - Response-like object exposing `status`.
+ * @param payload - Parsed JSON response payload (may be `null` or empty).
+ * @param defaultMessage - Optional fallback message for statuses without a preset message.
+ * @returns Normalized `{ code, message, details }`.
+ * @example
+ * const err = extractHttpResponseError(res, payload, 'Gagal menyimpan data.');
+ */
+export function extractHttpResponseError(
+  res: { status: number },
+  payload: unknown,
+  defaultMessage?: string
+): { code: string; message: string; details?: unknown } {
+  return extractApiError(
+    payload,
+    getHttpStatusFallbackMessage(res.status, defaultMessage)
+  );
+}
+
+/**
  * Extracts a human-readable message and machine code from any Fahinex API error body.
  *
  * @param payload - Parsed JSON response payload.
@@ -150,7 +203,7 @@ export async function apiFetch<T = unknown>(url: string, options: ApiFetchOption
   }
 
   if (!res.ok) {
-    const extracted = extractApiError(json, `Permintaan gagal (HTTP ${res.status}).`);
+    const extracted = extractHttpResponseError(res, json);
     throw new ApiError(extracted.message, {
       status: res.status,
       code: extracted.code,

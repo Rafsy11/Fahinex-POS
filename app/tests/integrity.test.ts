@@ -151,12 +151,12 @@ test('upgrade preserves existing rows; financial routes keep ledger invariants',
       assert.equal((await consignments(new NextRequest('http://localhost/api/consignment/ledger?summary=true',{headers:{'x-user-role':'cashier'}}))).status,403);
       const summary=await consignments(new NextRequest('http://localhost/api/consignment/ledger?summary=true',{headers:{'x-user-id':owner,'x-user-role':'owner'}}));
       assert.equal((await summary.json()).summary.length,0);
-      assert.equal((await closeShift(req({actualCash:0}))).status,400);
+      assert.equal((await closeShift(req({actualCash:0}))).status,409);
       assert.equal((await cancel(req({saleId},'cashier'))).status,200);
       assert.equal((await cancel(req({saleId},'cashier'))).status,200);
       assert.equal((await client.query("SELECT count(*)::int AS n FROM warung.stock_movements WHERE movement_type='void_return'")).rows[0].n,1);
       assert.equal((await client.query("SELECT count(*)::int AS n FROM warung.consignment_ledger WHERE status='unpaid'")).rows[0].n,0);
-      assert.equal((await confirm(req({saleId}))).status,400);
+      assert.equal((await confirm(req({saleId}))).status,409);
     });
     await t.test('loss snapshots stay fixed when master cost changes; losses are not clamped',async()=>{
       await client.query("INSERT INTO warung.stock_movements(product_id,movement_type,qty_change) VALUES ($1,'damaged',-2)",[product]);

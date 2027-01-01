@@ -12,7 +12,7 @@ import {
   type CachedProduct,
 } from '@/lib/cache/product-cache';
 import { sanitizeNumericFieldInput, mergeCategoryOptions } from '@/lib/pos/product-input-validation';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import dynamic from 'next/dynamic';
 import ModalDialog from '@/components/ui/ModalDialog';
 import CategoryCombobox from '@/components/ui/CategoryCombobox';
@@ -137,6 +137,8 @@ export default function CartTable({
   const customListboxId = useId();
   const [inputValue, setInputValue] = useState('');
   const [searchResults, setSearchResults] = useState<CachedProduct[]>([]);
+  const [searchError, setSearchError] = useState('');
+  const [searchRetryTick, setSearchRetryTick] = useState(0);
   const [browseAllOpen, setBrowseAllOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [selectedCartIds, setSelectedCartIds] = useState<string[]>([]);
@@ -209,6 +211,7 @@ export default function CartTable({
       if (scanContainerRef.current && !scanContainerRef.current.contains(event.target as Node)) {
         setBrowseAllOpen(false);
         setSearchResults([]);
+        setSearchError('');
         setSelectedIndex(-1);
       }
     };
@@ -249,12 +252,14 @@ export default function CartTable({
         return () => { active = false; };
       }
       setSearchResults([]);
+      setSearchError('');
       setSelectedIndex(-1);
       return;
     }
 
     const localMatches = searchProductsLocal(trimmed, KASIR_DROPDOWN_LIMIT);
     if (localMatches.length > 0) {
+      setSearchError('');
       setSearchResults(localMatches);
       setSelectedIndex(0);
       return;
@@ -262,19 +267,35 @@ export default function CartTable({
 
     const timer = setTimeout(async () => {
       try {
+        setSearchError('');
         const res = await fetch(`/api/products?search=${encodeURIComponent(trimmed)}&limit=${KASIR_DROPDOWN_LIMIT}`);
+        if (res.status === 401) {
+          if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+            window.location.href = '/login?reason=session_expired';
+          }
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
-          const data = await res.json();
-          setSearchResults(data.items || []);
-          setSelectedIndex(data.items && data.items.length > 0 ? 0 : -1);
+          const items = Array.isArray(data.items) ? data.items : [];
+          setSearchResults(items);
+          setSelectedIndex(items.length > 0 ? 0 : -1);
+          setSearchError('');
+        } else {
+          setSearchResults([]);
+          setSelectedIndex(-1);
+          setSearchError(extractHttpResponseError(res, data, 'Gagal mencari produk di server.').message);
         }
       } catch (err) {
         console.error('Error searching products:', err);
+        setSearchResults([]);
+        setSelectedIndex(-1);
+        setSearchError('Koneksi ke server terputus. Periksa jaringan Anda.');
       }
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [inputValue, browseAllOpen]);
+  }, [inputValue, browseAllOpen, searchRetryTick]);
 
   // Catalog dropdown matches inside the Item Manual / Tambah Barang modal
   useDeferredEffect(() => {
@@ -304,7 +325,7 @@ export default function CartTable({
       try {
         const res = await fetch(`/api/products?search=${encodeURIComponent(trimmed)}&limit=${KASIR_DROPDOWN_LIMIT}`);
         if (res.ok) {
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           setCustomCatalogMatches(data.items || []);
         }
       } catch {
@@ -330,6 +351,7 @@ export default function CartTable({
       setInputValue('');
       setBrowseAllOpen(false);
       setSearchResults([]);
+      setSearchError('');
       setSelectedIndex(-1);
     },
     [onScan]
@@ -362,6 +384,7 @@ export default function CartTable({
         }
         setBrowseAllOpen(false);
         setSearchResults([]);
+        setSearchError('');
         setSelectedIndex(-1);
       } else if (e.key === 'Enter') {
         e.preventDefault();
@@ -483,6 +506,7 @@ export default function CartTable({
                     setInputValue('');
                     setBrowseAllOpen(false);
                     setSearchResults([]);
+                    setSearchError('');
                     setSelectedIndex(-1);
                     inputRef.current?.focus();
                   }}
@@ -582,6 +606,25 @@ export default function CartTable({
                     );
                   })}
                 </div>
+              </div>
+            ) : inputValue.trim().length >= KASIR_SEARCH_MIN_CHARS && searchError ? (
+              <div
+                id="barcode-search-error-dropdown"
+                role="alert"
+                className="absolute left-0 top-full mt-1.5 w-full bg-error-container border border-error/30 text-on-error-container rounded-lg p-3 z-50 shadow-xl flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span className="font-medium leading-snug">{searchError}</span>
+                </div>
+                <button
+                  type="button"
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => setSearchRetryTick(t => t + 1)}
+                  className="px-2.5 py-1.5 rounded-md bg-surface-container-lowest/90 hover:bg-surface-container-lowest text-on-surface border border-outline-variant text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Coba Lagi
+                </button>
               </div>
             ) : inputValue.trim().length >= KASIR_SEARCH_MIN_CHARS ? (
               <div id="barcode-no-results-dropdown" className="absolute left-0 top-full mt-1.5 w-full bg-surface-container-lowest border border-outline-variant rounded-lg p-1.5 z-50 shadow-xl">
@@ -1146,7 +1189,7 @@ export default function CartTable({
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                  setCustomError(extractApiError(data, 'Gagal menyimpan produk ke katalog.').message);
+                  setCustomError(extractHttpResponseError(res, data, 'Gagal menyimpan produk ke katalog.').message);
                   return;
                 }
                 const savedProduct = {

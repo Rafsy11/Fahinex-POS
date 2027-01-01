@@ -47,6 +47,7 @@ import {
 } from '@/lib/loyalty/whatsapp-receipt';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
+import { extractHttpResponseError } from '@/lib/api/client';
 import type { TenantSubscriptionSummary, SubscriptionState } from '@/lib/saas/plans';
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
@@ -319,11 +320,13 @@ export default function StoreSettingsTab({
   // Multi-outlet management state
   const [outlets, setOutlets] = useState<OutletSummary[]>([]);
   const [loadingOutlets, setLoadingOutlets] = useState(false);
+  const [outletsLoadError, setOutletsLoadError] = useState('');
 
   // Subscription & quota summary loaded once from /api/auth/me
   const [subscriptionInfo, setSubscriptionInfo] = useState<TenantSubscriptionSummary | null>(null);
   const [usageInfo, setUsageInfo] = useState<{ outlets: number; staff: number } | null>(null);
   const [loadingSubscription, setLoadingSubscription] = useState(true);
+  const [subscriptionLoadError, setSubscriptionLoadError] = useState('');
   const [addOutletOpen, setAddOutletOpen] = useState(false);
   const [newOutletName, setNewOutletName] = useState('');
   const [newOutletAddress, setNewOutletAddress] = useState('');
@@ -345,14 +348,25 @@ export default function StoreSettingsTab({
 
   const fetchOutlets = useCallback(async () => {
     setLoadingOutlets(true);
+    setOutletsLoadError('');
     try {
       const res = await fetch('/api/outlets?include_inactive=true', { cache: 'no-store' });
+      if (res.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setOutlets(Array.isArray(data.items) ? data.items : []);
+      } else {
+        setOutletsLoadError(
+          extractHttpResponseError(res, data, 'Gagal memuat daftar cabang.').message
+        );
       }
     } catch {
-      // Keep previous outlet list on transient errors
+      setOutletsLoadError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoadingOutlets(false);
     }
@@ -362,34 +376,45 @@ export default function StoreSettingsTab({
     void fetchOutlets();
   }, [fetchOutlets, outletId]);
 
+  const fetchSubscription = useCallback(async (signal?: AbortSignal) => {
+    setLoadingSubscription(true);
+    setSubscriptionLoadError('');
+    try {
+      const res = await fetch('/api/auth/me', {
+        cache: 'no-store',
+        signal,
+      });
+      if (res.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        subscription?: TenantSubscriptionSummary | null;
+        usage?: { outlets: number; staff: number } | null;
+      };
+      if (!res.ok) {
+        setSubscriptionLoadError(
+          extractHttpResponseError(res, data, 'Gagal memuat informasi paket langganan.').message
+        );
+        return;
+      }
+      if (data.subscription) setSubscriptionInfo(data.subscription);
+      if (data.usage) setUsageInfo(data.usage);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setSubscriptionLoadError('Koneksi ke server terputus. Periksa jaringan Anda.');
+    } finally {
+      setLoadingSubscription(false);
+    }
+  }, []);
+
   useDeferredEffect(() => {
     const controller = new AbortController();
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch('/api/auth/me', {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {
-          subscription?: TenantSubscriptionSummary | null;
-          usage?: { outlets: number; staff: number } | null;
-        };
-        if (cancelled) return;
-        if (data.subscription) setSubscriptionInfo(data.subscription);
-        if (data.usage) setUsageInfo(data.usage);
-      } catch {
-        // Keep subscription card graceful on transient fetch failures
-      } finally {
-        if (!cancelled) setLoadingSubscription(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, []);
+    void fetchSubscription(controller.signal);
+    return () => controller.abort();
+  }, [fetchSubscription]);
 
   const handleCreateOutlet = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -410,7 +435,7 @@ export default function StoreSettingsTab({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(data?.error?.message || 'Gagal menambah cabang.', 'error');
+        onToast(extractHttpResponseError(res, data, 'Gagal menambah cabang.').message, 'error');
         return;
       }
       setAddOutletOpen(false);
@@ -437,7 +462,7 @@ export default function StoreSettingsTab({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(data?.error?.message || 'Gagal mengubah status cabang.', 'error');
+        onToast(extractHttpResponseError(res, data, 'Gagal mengubah status cabang.').message, 'error');
         return;
       }
       onToast(
@@ -459,7 +484,7 @@ export default function StoreSettingsTab({
       const res = await fetch('/api/tenant/export', { cache: 'no-store' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        onToast(err?.error?.message || 'Gagal mengekspor data toko.', 'error');
+        onToast(extractHttpResponseError(res, err, 'Gagal mengekspor data toko.').message, 'error');
         return;
       }
       const blob = await res.blob();
@@ -506,7 +531,9 @@ export default function StoreSettingsTab({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setCloseAccountError(data?.error?.message || 'Gagal menonaktifkan akun usaha.');
+        setCloseAccountError(
+          extractHttpResponseError(res, data, 'Gagal menonaktifkan akun usaha.').message
+        );
         return;
       }
       clearProductCache();
@@ -558,7 +585,7 @@ export default function StoreSettingsTab({
           signal: controller.signal,
         });
         if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { program?: LoyaltyProgramConfig };
+        const data = (await res.json().catch(() => ({}))) as { program?: LoyaltyProgramConfig };
         if (cancelled || !data.program) return;
         setLoyaltySaved(data.program);
         setLoyaltyDraft(data.program);
@@ -1077,6 +1104,17 @@ export default function StoreSettingsTab({
             <div className="flex items-center gap-2 text-xs text-on-surface-variant py-1">
               <Loader2 size={14} className="animate-spin" aria-hidden="true" />
               <span>Memuat informasi paket langganan...</span>
+            </div>
+          ) : subscriptionLoadError && !subscriptionInfo ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/25 bg-error-container/50 text-on-error-container px-3 py-2 text-xs">
+              <span className="font-medium">{subscriptionLoadError}</span>
+              <button
+                type="button"
+                onClick={() => void fetchSubscription()}
+                className="px-2.5 py-1 rounded-md bg-surface-container-lowest/90 hover:bg-surface-container-lowest border border-outline-variant text-on-surface font-semibold cursor-pointer"
+              >
+                Muat Ulang
+              </button>
             </div>
           ) : !subscriptionInfo ? (
             <p className="text-xs text-on-surface-variant">
@@ -2596,6 +2634,17 @@ export default function StoreSettingsTab({
               <div className="py-4 text-xs text-on-surface-variant flex items-center gap-2">
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                 <span>Memuat daftar cabang...</span>
+              </div>
+            ) : outletsLoadError && outlets.length === 0 ? (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/25 bg-error-container/50 text-on-error-container px-3 py-2.5 text-xs">
+                <span className="font-medium">{outletsLoadError}</span>
+                <button
+                  type="button"
+                  onClick={() => void fetchOutlets()}
+                  className="px-2.5 py-1 rounded-md bg-surface-container-lowest/90 hover:bg-surface-container-lowest border border-outline-variant text-on-surface font-semibold cursor-pointer"
+                >
+                  Muat Ulang
+                </button>
               </div>
             ) : (
               <div className="flex flex-col gap-2">

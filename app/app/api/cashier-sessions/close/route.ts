@@ -9,6 +9,20 @@ import { apiError } from '@/lib/api/response';
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
 
+class SessionBusinessError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'SessionBusinessError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 export async function POST(req: NextRequest) {
   const { errorResponse, userId: cashierId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
@@ -19,10 +33,29 @@ export async function POST(req: NextRequest) {
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/cashier-sessions/close');
   if (rateLimited) return rateLimited;
 
+  let body: unknown;
   try {
-    const { actualCash, notes } = await req.json();
-    const actualCashNum = Number(actualCash);
+    body = await req.json();
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return apiError('validation_error', 'Payload penutupan shift tidak valid.', 400);
+  }
+
+  try {
+    const { actualCash, notes } = body as { actualCash?: unknown; notes?: unknown };
+    if (
+      actualCash === null ||
+      actualCash === undefined ||
+      typeof actualCash === 'boolean' ||
+      (typeof actualCash === 'string' && actualCash.trim() === '')
+    ) {
+      return apiError('validation_error', 'Jumlah uang fisik aktual wajib diisi.', 400);
+    }
+
+    const actualCashNum = Number(actualCash);
     if (!Number.isFinite(actualCashNum) || actualCashNum < 0) {
       return apiError('validation_error', 'Jumlah uang fisik aktual tidak valid.', 400);
     }
@@ -41,7 +74,11 @@ export async function POST(req: NextRequest) {
       );
 
       if (activeRes.rows.length === 0) {
-        throw new Error('Tidak ditemukan sesi kasir aktif untuk ditutup.');
+        throw new SessionBusinessError(
+          'no_active_shift',
+          'Tidak ditemukan sesi kasir aktif untuk ditutup.',
+          404
+        );
       }
 
       const session = activeRes.rows[0];
@@ -53,7 +90,11 @@ export async function POST(req: NextRequest) {
         [sessionId]
       );
       if (pending.rows.length) {
-        throw new Error('Selesaikan atau batalkan pembayaran QRIS tertunda sebelum menutup shift.');
+        throw new SessionBusinessError(
+          'pending_qris_exists',
+          'Selesaikan atau batalkan pembayaran QRIS tertunda sebelum menutup shift.',
+          409
+        );
       }
 
       const summary = await queryShiftCashSummary(client, sessionId, startingCash);
@@ -148,8 +189,11 @@ export async function POST(req: NextRequest) {
       if (inTx) {
         await client.query('ROLLBACK').catch(() => {});
       }
-      const error = e as Error;
-      return apiError('close_session_failed', error.message || 'Gagal menutup sesi.', 400);
+      if (e instanceof SessionBusinessError) {
+        return apiError(e.code, e.message, e.status, e.details);
+      }
+      console.error('close session tx error:', e);
+      return apiError('internal_error', 'Gagal memproses penutupan sesi kasir.', 500);
     } finally {
       client.release();
     }

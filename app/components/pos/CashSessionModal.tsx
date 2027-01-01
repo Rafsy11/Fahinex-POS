@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { Wallet, AlertCircle, CheckCircle2, Loader2, LogOut } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 
 interface CashSession {
   id: string;
@@ -79,7 +79,7 @@ export default function CashSessionModal({
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         if (mode === 'open') {
@@ -99,11 +99,17 @@ export default function CashSessionModal({
             cashDifference: Number(data.session?.cash_difference ?? 0),
           });
         }
+      } else if (res.status === 401) {
+        const msg = extractHttpResponseError(res, data, 'Sesi Anda telah berakhir.').message;
+        setError(msg);
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
       } else {
-        setError(extractApiError(data, 'Terjadi kesalahan sistem.').message);
+        setError(extractHttpResponseError(res, data, 'Terjadi kesalahan sistem.').message);
       }
     } catch {
-      setError('Koneksi bermasalah dengan server.');
+      setError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoading(false);
     }

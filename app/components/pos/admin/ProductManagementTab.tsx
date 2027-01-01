@@ -12,7 +12,7 @@ import { SkeletonTableRows } from '@/components/ui/Skeleton';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { slugifyStoreName } from '@/lib/store-settings-types';
 import { jakartaDate } from '@/lib/date';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import { downloadServerFile } from '@/lib/download-file';
 import { refreshProductCache } from '@/lib/cache/product-cache';
 import { compressProductImage } from '@/lib/pos/compress-product-image';
@@ -60,7 +60,7 @@ interface ProductManagementTabProps {
   totalProductsCount?: number;
   loading: boolean;
   fetchProducts: (query?: string) => Promise<void>;
-  onToast: (msg: string, type: 'success' | 'error') => void;
+  onToast: (msg: string, type: 'success' | 'error' | 'warning') => void;
   handleOpenTiersModal: (prod: Product) => void;
   scannedBarcode?: { code: string; timestamp: number } | null;
 }
@@ -486,6 +486,8 @@ export default function ProductManagementTab({
     const CHUNK_SIZE = 500;
     let totalCreated = 0;
     let totalUpdated = 0;
+    let totalSkipped = 0;
+    const skippedExamples: Array<{ row: number; barcode: string; reason: string }> = [];
     try {
       for (let i = 0; i < csvRows.length; i += CHUNK_SIZE) {
         const chunk = csvRows.slice(i, i + CHUNK_SIZE);
@@ -499,23 +501,51 @@ export default function ProductManagementTab({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          onToast(extractApiError(data, 'Gagal mengimpor katalog produk.').message, 'error');
+          onToast(
+            extractHttpResponseError(res, data, 'Gagal mengimpor katalog produk.').message,
+            'error'
+          );
           return;
         }
         totalCreated += Number(data.created || 0);
         totalUpdated += Number(data.updated || 0);
+        totalSkipped += Number(data.skipped || 0);
+        if (Array.isArray(data.skipped_rows)) {
+          for (const sr of data.skipped_rows as Array<{ row?: number; barcode?: string; reason?: string }>) {
+            if (skippedExamples.length < 3 && sr && typeof sr.reason === 'string') {
+              skippedExamples.push({
+                row: i + Number(sr.row || 0),
+                barcode: typeof sr.barcode === 'string' ? sr.barcode : '',
+                reason: sr.reason,
+              });
+            }
+          }
+        }
       }
       onToast(
         `Impor selesai: ${totalCreated} baru, ${totalUpdated} diperbarui.`,
         'success'
       );
+      if (totalSkipped > 0) {
+        const sample = skippedExamples
+          .map(
+            s =>
+              `baris ${s.row}${s.barcode ? ` (${s.barcode})` : ''}: ${s.reason}`
+          )
+          .join('; ');
+        const extra = totalSkipped > skippedExamples.length ? ` (+${totalSkipped - skippedExamples.length} lainnya)` : '';
+        onToast(
+          `${totalSkipped} baris dilewati${sample ? ` — ${sample}${extra}` : '.'}`,
+          'warning'
+        );
+      }
       setCsvModalOpen(false);
       setCsvRows([]);
       setCsvErrors([]);
       setCsvFileName('');
       await fetchProducts(searchQuery);
     } catch {
-      onToast('Koneksi bermasalah saat impor katalog.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setImportingCsv(false);
       setCsvImportProgress('');
@@ -599,10 +629,14 @@ export default function ProductManagementTab({
             onToast(`Produk "${prodName}" berhasil dinonaktifkan.`, 'success');
             fetchProducts(searchQuery);
           } else {
-            onToast('Gagal menonaktifkan produk.', 'error');
+            const err = await res.json().catch(() => ({}));
+            onToast(
+              extractHttpResponseError(res, err, 'Gagal menonaktifkan produk.').message,
+              'error'
+            );
           }
         } catch {
-          onToast('Koneksi database bermasalah.', 'error');
+          onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
         }
       },
     });
@@ -625,14 +659,21 @@ export default function ProductManagementTab({
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            onToast(extractApiError(data, 'Gagal menonaktifkan produk secara massal.').message, 'error');
+            onToast(
+              extractHttpResponseError(
+                res,
+                data,
+                'Gagal menonaktifkan produk secara massal.'
+              ).message,
+              'error'
+            );
             return;
           }
           onToast(data.message || `Berhasil menonaktifkan ${count} produk.`, 'success');
           setSelectedProductIds([]);
           fetchProducts(searchQuery);
         } catch {
-          onToast('Terjadi kendala jaringan saat memproses bulk delete.', 'error');
+          onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
         } finally {
           setSaving(false);
         }
@@ -680,10 +721,10 @@ export default function ProductManagementTab({
         fetchProducts(searchQuery);
       } else {
         const err = await res.json().catch(() => ({}));
-        setRestockError(err.error?.message || 'Gagal menambahkan stok.');
+        setRestockError(extractHttpResponseError(res, err, 'Gagal menambahkan stok.').message);
       }
     } catch {
-      setRestockError('Koneksi database bermasalah. Coba lagi.');
+      setRestockError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setRestockSubmitting(false);
     }
@@ -769,7 +810,7 @@ export default function ProductManagementTab({
       if (res.ok) {
         const savedProduct = (await res.json().catch(() => null)) as { id?: string } | null;
         const targetId = savedProduct?.id || editingProduct?.id;
-        let imageNotice = '';
+        let imageWarning = '';
 
         if (targetId && productImageDraft) {
           try {
@@ -779,23 +820,39 @@ export default function ProductManagementTab({
               body: JSON.stringify({ image_data: productImageDraft }),
             });
             if (!imgRes.ok) {
-              imageNotice = ' (foto produk gagal disimpan)';
+              const imgErr = await imgRes.json().catch(() => ({}));
+              imageWarning = extractHttpResponseError(
+                imgRes,
+                imgErr,
+                'Foto produk gagal disimpan.'
+              ).message;
             }
           } catch {
-            imageNotice = ' (foto produk gagal diunggah)';
+            imageWarning = 'Foto produk gagal diunggah karena koneksi ke server terputus.';
           }
         } else if (targetId && editingProduct?.has_image && productImageRemoved) {
           try {
-            await fetch(`/api/products/${targetId}/image`, { method: 'DELETE' });
+            const imgRes = await fetch(`/api/products/${targetId}/image`, { method: 'DELETE' });
+            if (!imgRes.ok) {
+              const imgErr = await imgRes.json().catch(() => ({}));
+              imageWarning = extractHttpResponseError(
+                imgRes,
+                imgErr,
+                'Gagal menghapus foto produk lama.'
+              ).message;
+            }
           } catch {
-            imageNotice = ' (gagal menghapus foto lama)';
+            imageWarning = 'Gagal menghapus foto lama karena koneksi ke server terputus.';
           }
         }
 
         onToast(
-          `${editingProduct ? 'Produk berhasil diperbarui' : 'Produk berhasil ditambahkan'}${imageNotice}.`,
-          imageNotice ? 'error' : 'success'
+          editingProduct ? 'Produk berhasil diperbarui.' : 'Produk berhasil ditambahkan.',
+          'success'
         );
+        if (imageWarning) {
+          onToast(`Produk tersimpan, namun foto gagal diperbarui: ${imageWarning}`, 'warning');
+        }
         setShowForm(false);
         setEditingProduct(null);
         setProductImageDraft(null);
@@ -805,16 +862,12 @@ export default function ProductManagementTab({
         fetchProducts(searchQuery);
       } else {
         const errData = await res.json().catch(() => null);
-        const errMsg = 
-          typeof errData?.error === 'string' 
-            ? errData.error 
-            : (errData?.error?.message || errData?.message || 'Gagal menyimpan produk.');
-        setFormError(errMsg);
+        setFormError(extractHttpResponseError(res, errData, 'Gagal menyimpan produk.').message);
       }
     } catch (caught) {
       const err = caught instanceof Error ? caught : new Error(String(caught));
       console.error('Save product error:', err);
-      setFormError(err?.message || 'Gagal terhubung ke server.');
+      setFormError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSaving(false);
     }

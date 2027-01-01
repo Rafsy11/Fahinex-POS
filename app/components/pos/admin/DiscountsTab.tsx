@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { Product } from '../AdminWorkspace';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
+import { extractHttpResponseError } from '@/lib/api/client';
 import {
   formatCurrencyInput,
   parseCurrencyDigits,
@@ -124,7 +125,7 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
     try {
       const res = await fetch('/api/products?limit=1000');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setCatalogProducts(Array.isArray(data.items) ? data.items : []);
       }
     } catch {
@@ -137,13 +138,14 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
     try {
       const res = await fetch('/api/discounts');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setDiscounts(data.items || []);
       } else {
-        onToast('Gagal memuat data diskon.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal memuat data diskon.').message, 'error');
       }
     } catch {
-      onToast('Koneksi bermasalah saat memuat diskon.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setLoadingDiscounts(false);
     }
@@ -295,11 +297,13 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
         setShowDiscountForm(false);
         fetchDiscounts();
       } else {
-        const err = await res.json();
-        setDiscountFormError(err?.error?.message || err?.error || 'Gagal menyimpan diskon.');
+        const err = await res.json().catch(() => ({}));
+        setDiscountFormError(
+          extractHttpResponseError(res, err, 'Gagal menyimpan diskon.').message
+        );
       }
     } catch {
-      setDiscountFormError('Koneksi bermasalah. Coba lagi.');
+      setDiscountFormError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSavingDiscount(false);
     }
@@ -314,10 +318,11 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
         onToast(`Diskon "${deleteTarget.name}" berhasil dihapus.`, 'success');
         fetchDiscounts();
       } else {
-        onToast('Gagal menghapus diskon.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(extractHttpResponseError(res, err, 'Gagal menghapus diskon.').message, 'error');
       }
     } catch {
-      onToast('Koneksi bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setDeleting(false);
       setDeleteTarget(null);
@@ -334,9 +339,15 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
       if (res.ok) {
         onToast('Status diskon diubah.', 'success');
         fetchDiscounts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onToast(
+          extractHttpResponseError(res, err, 'Gagal mengubah status diskon.').message,
+          'error'
+        );
       }
     } catch {
-      onToast('Gagal mengubah status.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     }
   };
 

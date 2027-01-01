@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
+import { apiError } from '@/lib/api/response';
 
 const querySchema = z.object({
-  barcode: z.string().min(1)
+  barcode: z.string().trim().min(1)
 });
 
 export async function GET(request: NextRequest) {
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
     
     const parsed = querySchema.safeParse({ barcode });
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid or missing barcode parameter' }, { status: 400 });
+      return apiError('validation_error', 'Parameter barcode wajib diisi.', 400);
     }
 
     const result = await tenantQuery(
@@ -66,19 +67,39 @@ export async function GET(request: NextRequest) {
          ORDER BY sp.stock_qty DESC
          LIMIT 1
        ) ac ON true
-       WHERE p.barcode = $1 AND p.is_active = true 
+       WHERE p.barcode = $1
+       ORDER BY p.is_active DESC, p.updated_at DESC
        LIMIT 1`,
       [parsed.data.barcode],
       { readOnly: true }
     );
 
     if (result.rows.length === 0) {
-      return NextResponse.json({ error: 'Product not found' }, { status: 404 });
+      return apiError(
+        'product_not_found',
+        `Produk dengan barcode "${parsed.data.barcode}" tidak ditemukan.`,
+        404,
+        { barcode: parsed.data.barcode }
+      );
     }
 
-    return NextResponse.json({ data: result.rows[0] });
+    const product = result.rows[0];
+    if (!product.is_active) {
+      return apiError(
+        'product_inactive',
+        `Produk "${String(product.name)}" sudah dinonaktifkan dan tidak dapat dijual.`,
+        409,
+        {
+          product_id: product.id,
+          name: product.name,
+          barcode: product.barcode,
+        }
+      );
+    }
+
+    return NextResponse.json({ data: product });
   } catch (error) {
     console.error('DB Error in lookup:', error);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+    return apiError('internal_error', 'Gagal mencari data produk. Silakan coba lagi.', 500);
   }
 }

@@ -6,6 +6,20 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 
+class SaleActionError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'SaleActionError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 export async function POST(req: NextRequest) {
   const forbidden = requireRole(req, POS_OPERATOR_ROLES);
   if (forbidden) return forbidden;
@@ -17,9 +31,19 @@ export async function POST(req: NextRequest) {
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/sales/cancel');
   if (rateLimited) return rateLimited;
 
+  let body: unknown;
   try {
-    const body = await req.json();
-    const saleId = parseUuidParam(body?.saleId);
+    body = await req.json();
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
+
+  try {
+    const rawSaleId =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as { saleId?: string | null }).saleId
+        : null;
+    const saleId = parseUuidParam(rawSaleId);
     if (!saleId) {
       return apiError('invalid_uuid', 'ID transaksi tidak valid atau kosong.', 400);
     }
@@ -40,13 +64,13 @@ export async function POST(req: NextRequest) {
       );
 
       if (saleRes.rows.length === 0) {
-        throw new Error('Transaksi penjualan tidak ditemukan.');
+        throw new SaleActionError('sale_not_found', 'Transaksi penjualan tidak ditemukan.', 404);
       }
 
       const sale = saleRes.rows[0];
 
       if (!isManagementRole(req.headers.get('x-user-role')) && sale.cashier_id !== userId) {
-        throw new Error('Transaksi bukan milik kasir ini.');
+        throw new SaleActionError('sale_forbidden', 'Transaksi bukan milik kasir ini.', 403);
       }
       if (sale.status === 'voided') {
         await client.query('COMMIT');
@@ -54,7 +78,12 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true });
       }
       if (sale.status !== 'pending') {
-        throw new Error(`Tidak dapat membatalkan transaksi dengan status '${sale.status}'.`);
+        throw new SaleActionError(
+          'invalid_sale_status',
+          `Tidak dapat membatalkan transaksi dengan status '${sale.status}'.`,
+          409,
+          { status: sale.status }
+        );
       }
 
       const itemsRes = await client.query(
@@ -158,8 +187,11 @@ export async function POST(req: NextRequest) {
       if (inTx) {
         await client.query('ROLLBACK').catch(() => {});
       }
-      const err = txError as { message?: string };
-      return apiError('cancel_failed', err.message || 'Pembatalan transaksi gagal.', 400);
+      if (txError instanceof SaleActionError) {
+        return apiError(txError.code, txError.message, txError.status, txError.details);
+      }
+      console.error('Error cancelling sale tx:', txError);
+      return apiError('internal_error', 'Gagal membatalkan transaksi.', 500);
     } finally {
       client.release();
     }

@@ -118,6 +118,20 @@ class ProductPriceUnsetError extends Error {
   }
 }
 
+class SaleBusinessError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'SaleBusinessError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 function getMaxCashierDiscountPct(): number {
   const configured =
     process.env.MAX_CASHIER_DISCOUNT_PCT ?? process.env.MAX_CASHIER_DISCOUNT_PERCENT;
@@ -194,8 +208,14 @@ export async function POST(request: NextRequest) {
   const rateLimited = enforceRateLimit(request, 'API_WRITE', '/api/sales');
   if (rateLimited) return rateLimited;
 
+  let body: unknown;
   try {
-    const body = await request.json();
+    body = await request.json();
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
+
+  try {
     const parsed = saleRequestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -256,7 +276,11 @@ export async function POST(request: NextRequest) {
       if (previous.rows.length) {
         const old = previous.rows[0];
         if (old.cashier_id !== cashier_id || old.request_hash !== requestHash) {
-          throw new Error('Identitas checkout sudah digunakan untuk permintaan berbeda.');
+          throw new SaleBusinessError(
+            'checkout_key_conflict',
+            'Identitas checkout sudah digunakan untuk permintaan berbeda.',
+            409
+          );
         }
         await client.query('COMMIT');
         inTx = false;
@@ -270,7 +294,12 @@ export async function POST(request: NextRequest) {
         if (!isManual) {
           const pid = item.product_id!;
           if (seenCatalogIds.has(pid)) {
-            throw new Error('Produk kosong atau duplikat dalam keranjang.');
+            throw new SaleBusinessError(
+              'duplicate_cart_item',
+              'Produk duplikat dalam keranjang.',
+              400,
+              { product_id: pid }
+            );
           }
           seenCatalogIds.add(pid);
           return { ...item, isManual: false as const, catalogId: pid, customName: null as string | null };
@@ -289,6 +318,7 @@ export async function POST(request: NextRequest) {
         sell_price: string | number;
         cost_price: string | number;
         stock_qty: string | number;
+        is_active: boolean;
         is_consignment: boolean;
         consignment_supplier_name: string | null;
         consignment_cost_share: string | number | null;
@@ -301,9 +331,9 @@ export async function POST(request: NextRequest) {
       if (catalogIds.length > 0) {
         const [prodRes, tierRes, promoRes] = await Promise.all([
           client.query(
-            `SELECT id, name, category, sell_price, cost_price, stock_qty, is_consignment, consignment_supplier_name, consignment_cost_share
+            `SELECT id, name, category, sell_price, cost_price, stock_qty, is_active, is_consignment, consignment_supplier_name, consignment_cost_share
              FROM warung.products
-             WHERE id = ANY($1::uuid[]) AND is_active = true
+             WHERE id = ANY($1::uuid[])
              ORDER BY id ASC
              FOR UPDATE`,
             [catalogIds]
@@ -409,7 +439,20 @@ export async function POST(request: NextRequest) {
 
         const prod = productMap.get(item.catalogId!);
         if (!prod) {
-          throw new Error('Produk tidak tersedia.');
+          throw new SaleBusinessError(
+            'product_not_found',
+            'Produk tidak ditemukan di katalog cabang ini.',
+            404,
+            { product_id: item.catalogId }
+          );
+        }
+        if (!prod.is_active) {
+          throw new SaleBusinessError(
+            'product_inactive',
+            `Produk "${prod.name}" sudah dinonaktifkan dan tidak dapat dijual.`,
+            409,
+            { product_id: prod.id, name: prod.name }
+          );
         }
 
         if (Number(prod.sell_price) <= 0) {
@@ -535,16 +578,26 @@ export async function POST(request: NextRequest) {
 
       if (customer_id) {
         const custRes = await client.query(
-          `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps
+          `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps, is_active
            FROM warung.customers
-           WHERE id = $1 AND is_active = true
+           WHERE id = $1
            FOR UPDATE`,
           [customer_id]
         );
         if (custRes.rows.length === 0) {
-          throw new Error('Data member tidak ditemukan atau sudah nonaktif.');
+          throw new SaleBusinessError('customer_not_found', 'Data member tidak ditemukan.', 404, {
+            customer_id,
+          });
         }
         const row = custRes.rows[0];
+        if (!row.is_active) {
+          throw new SaleBusinessError(
+            'customer_inactive',
+            `Member "${String(row.name)}" sudah dinonaktifkan.`,
+            409,
+            { customer_id: row.id, name: row.name }
+          );
+        }
         loyaltyCustomer = {
           id: row.id as string,
           name: row.name as string,
@@ -579,8 +632,19 @@ export async function POST(request: NextRequest) {
           redeemRequested: redeem_loyalty_reward,
         });
 
-        if (redeem_loyalty_reward && (!loyaltyProgram.enabled || !evalRes.canRedeem)) {
-          throw new Error('Stempel member belum mencukupi atau program stempel sedang nonaktif.');
+        if (redeem_loyalty_reward && !loyaltyProgram.enabled) {
+          throw new SaleBusinessError(
+            'loyalty_disabled',
+            'Program stempel member sedang nonaktif.',
+            409
+          );
+        }
+        if (redeem_loyalty_reward && !evalRes.canRedeem) {
+          throw new SaleBusinessError(
+            'insufficient_stamps',
+            'Stempel member belum mencukupi untuk ditukar.',
+            400
+          );
         }
 
         loyaltyRewardDiscount = evalRes.rewardDiscount;
@@ -588,7 +652,11 @@ export async function POST(request: NextRequest) {
         loyaltyStampsEarned = evalRes.stampsEarned;
         loyaltyNextBalance = evalRes.nextStampBalance;
       } else if (redeem_loyalty_reward) {
-        throw new Error('Pilih member terlebih dahulu untuk menukar stempel.');
+        throw new SaleBusinessError(
+          'customer_required',
+          'Pilih member terlebih dahulu untuk menukar stempel.',
+          400
+        );
       }
 
       const netBeforeTax = Math.max(
@@ -596,7 +664,7 @@ export async function POST(request: NextRequest) {
         Math.round((total_amount - discount - loyaltyRewardDiscount) * 100) / 100
       );
       if (total_amount - discount - loyaltyRewardDiscount < -0.005) {
-        throw new Error('Diskon melebihi total.');
+        throw new SaleBusinessError('payment_validation_error', 'Diskon melebihi total.', 400);
       }
       const taxCalc = calculateOrderTax({
         netAfterDiscount: netBeforeTax,
@@ -606,12 +674,18 @@ export async function POST(request: NextRequest) {
         taxInclusive: outletSettings.tax_inclusive,
       });
       const payable = taxCalc.grandTotal;
-      if (payable < 0) throw new Error('Diskon melebihi total.');
+      if (payable < 0) {
+        throw new SaleBusinessError('payment_validation_error', 'Diskon melebihi total.', 400);
+      }
       if ((normalizedMethod === 'CASH' || normalizedMethod === 'QRIS') && payment_received < payable) {
-        throw new Error('Pembayaran kurang dari tagihan.');
+        throw new SaleBusinessError('payment_validation_error', 'Pembayaran kurang dari tagihan.', 400);
       }
       if (normalizedMethod === 'TRANSFER' && Math.abs((payment_received > 0 ? payment_received : payable) - payable) > 0.005) {
-        throw new Error('Nominal transfer / EDC harus sesuai total tagihan.');
+        throw new SaleBusinessError(
+          'payment_validation_error',
+          'Nominal transfer / EDC harus sesuai total tagihan.',
+          400
+        );
       }
       if (
         normalizedMethod === 'SPLIT' &&
@@ -622,14 +696,22 @@ export async function POST(request: NextRequest) {
           split_cash_amount > payable ||
           Math.abs(split_cash_amount + split_qris_amount - payable) > 0.005)
       ) {
-        throw new Error('Pembagian pembayaran tidak sesuai total.');
+        throw new SaleBusinessError(
+          'payment_validation_error',
+          'Pembagian pembayaran tidak sesuai total.',
+          400
+        );
       }
       const expectedChange =
         normalizedMethod === 'CASH' || normalizedMethod === 'QRIS'
           ? Math.round((payment_received - payable) * 100) / 100
           : 0;
       if (Math.abs(change_given - expectedChange) > 0.005) {
-        throw new Error('Kembalian tidak sesuai pembayaran.');
+        throw new SaleBusinessError(
+          'payment_validation_error',
+          'Kembalian tidak sesuai pembayaran.',
+          400
+        );
       }
 
       // Check active cashier session
@@ -640,7 +722,11 @@ export async function POST(request: NextRequest) {
         [cashier_id]
       );
       if (sessionRes.rows.length === 0) {
-        throw new Error('Anda harus membuka sesi kasir (shift) terlebih dahulu sebelum mencatat transaksi.');
+        throw new SaleBusinessError(
+          'no_active_shift',
+          'Anda harus membuka sesi kasir (shift) terlebih dahulu sebelum mencatat transaksi.',
+          409
+        );
       }
       const session_id = sessionRes.rows[0].id;
 
@@ -1027,14 +1113,24 @@ export async function POST(request: NextRequest) {
       if (dbError instanceof ProductPriceUnsetError) {
         return apiError('product_price_unset', dbError.message, 400);
       }
-      const err = dbError as { message?: string };
+      if (dbError instanceof SaleBusinessError) {
+        return apiError(dbError.code, dbError.message, dbError.status, dbError.details);
+      }
+      const pgCode =
+        dbError && typeof dbError === 'object' && 'code' in dbError
+          ? String((dbError as { code?: unknown }).code ?? '')
+          : '';
       console.error('Transaction rollback. Error:', dbError);
 
-      return apiError(
-        'transaction_failed',
-        err.message || 'Transaksi gagal diproses.',
-        dbError && typeof dbError === 'object' && 'code' in dbError ? 503 : 400
-      );
+      if (pgCode === '40001' || pgCode === '55P03') {
+        return apiError(
+          'db_busy',
+          'Sistem sedang sibuk memproses transaksi lain. Silakan coba lagi.',
+          503
+        );
+      }
+
+      return apiError('internal_error', 'Gagal memproses transaksi penjualan. Silakan coba lagi.', 500);
     } finally {
       client.release();
     }

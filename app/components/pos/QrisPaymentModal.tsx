@@ -3,7 +3,7 @@
 import React, { useState, useCallback } from 'react';
 import { Loader2, XCircle, CheckCircle, Smartphone, Banknote, AlertCircle, QrCode } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 
 type QrisPaymentModalProps = {
@@ -47,18 +47,41 @@ export default function QrisPaymentModal({
         onSuccess();
       } else {
         const data = await res.json().catch(() => ({}));
-        setErrorMsg(
-          typeof data?.details === 'string' && data.details
-            ? data.details
-            : extractApiError(data, 'Gagal mengonfirmasi pembayaran.').message
-        );
+        const parsed = extractHttpResponseError(res, data, 'Gagal mengonfirmasi pembayaran.');
+        const msg =
+          typeof data?.details === 'string' && data.details ? data.details : parsed.message;
+        if (res.status === 401) {
+          setErrorMsg(msg);
+          showToast(msg, 'error');
+          if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+            window.location.href = '/login?reason=session_expired';
+          }
+          setConfirming(false);
+          return;
+        }
+        if (
+          res.status === 404 ||
+          (res.status === 409 &&
+            (parsed.code === 'invalid_sale_status' || parsed.code === 'sale_not_found'))
+        ) {
+          setConfirming(false);
+          onCancel(msg);
+          return;
+        }
+        if (res.status === 402 || (res.status === 403 && parsed.code === 'tenant_suspended')) {
+          setErrorMsg(msg);
+          showToast(msg, 'error');
+          setConfirming(false);
+          return;
+        }
+        setErrorMsg(msg);
         setConfirming(false);
       }
     } catch {
-      setErrorMsg('Koneksi terputus. Gagal mengonfirmasi pembayaran.');
+      setErrorMsg('Koneksi ke server terputus. Gagal mengonfirmasi pembayaran.');
       setConfirming(false);
     }
-  }, [confirming, cancelling, sale.id, onSuccess, showToast]);
+  }, [confirming, cancelling, sale.id, onSuccess, onCancel, showToast]);
 
   const handleCancel = useCallback(async () => {
     if (cancelling || confirming) return;
@@ -75,15 +98,38 @@ export default function QrisPaymentModal({
         onCancel();
       } else {
         const data = await res.json().catch(() => ({}));
-        setErrorMsg(
-          typeof data?.details === 'string' && data.details
-            ? data.details
-            : extractApiError(data, 'Gagal membatalkan transaksi.').message
-        );
+        const parsed = extractHttpResponseError(res, data, 'Gagal membatalkan transaksi.');
+        const msg =
+          typeof data?.details === 'string' && data.details ? data.details : parsed.message;
+        if (res.status === 401) {
+          setErrorMsg(msg);
+          showToast(msg, 'error');
+          if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+            window.location.href = '/login?reason=session_expired';
+          }
+          setCancelling(false);
+          return;
+        }
+        if (
+          res.status === 404 ||
+          (res.status === 409 &&
+            (parsed.code === 'invalid_sale_status' || parsed.code === 'sale_not_found'))
+        ) {
+          setCancelling(false);
+          onCancel(msg);
+          return;
+        }
+        if (res.status === 402 || (res.status === 403 && parsed.code === 'tenant_suspended')) {
+          setErrorMsg(msg);
+          showToast(msg, 'error');
+          setCancelling(false);
+          return;
+        }
+        setErrorMsg(msg);
         setCancelling(false);
       }
     } catch {
-      setErrorMsg('Koneksi terputus. Gagal membatalkan transaksi.');
+      setErrorMsg('Koneksi ke server terputus. Gagal membatalkan transaksi.');
       setCancelling(false);
     }
   }, [cancelling, confirming, sale.id, onCancel, showToast]);

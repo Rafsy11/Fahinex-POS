@@ -17,6 +17,8 @@ export type OfflineSyncStatus =
   | 'shift_required'
   | 'auth_required'
   | 'subscription_expired'
+  | 'forbidden'
+  | 'tenant_suspended'
   | 'offline'
   | 'error';
 
@@ -445,6 +447,7 @@ export interface OfflineSyncLoginResult {
   discounts_synced: number;
   catalog_expected_total?: number | null;
   catalog_incomplete?: boolean;
+  subscription_blocked?: boolean;
   message: string;
 }
 

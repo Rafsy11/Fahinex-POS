@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
+import { apiError } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
   const { errorResponse, userId: cashierId, tenantContext } = requireAuth(req);
@@ -25,6 +26,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ session: rows[0] });
   } catch (err) {
     console.error('active session GET error:', err);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+    return apiError('internal_error', 'Gagal memeriksa sesi kasir aktif.', 500);
   }
 }

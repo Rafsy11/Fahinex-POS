@@ -6,7 +6,7 @@ import ModalDialog from '@/components/ui/ModalDialog';
 import WhatsAppReceiptActions from '@/components/pos/WhatsAppReceiptActions';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import { printReceipt, type WarungReceiptData } from '@/lib/print/receipt';
 import { readDevicePreferences, resolveEffectivePrintSettings } from '@/lib/device/device-preferences';
 import { isManagementRole } from '@/lib/roles';
@@ -82,15 +82,15 @@ export default function ShiftSalesModal({
     try {
       const date = jakartaTodayISO();
       const res = await fetch(`/api/sales?date=${date}&limit=50&includeVoided=true`, { cache: 'no-store', signal });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError('Gagal memuat riwayat transaksi hari ini.');
+        setError(extractHttpResponseError(res, data, 'Gagal memuat riwayat transaksi hari ini.').message);
         return;
       }
-      const data = await res.json();
       setSales(data.items || []);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      setError('Koneksi bermasalah saat memuat riwayat transaksi.');
+      setError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoading(false);
     }
@@ -138,7 +138,7 @@ export default function ShiftSalesModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setVoidError(extractApiError(data, 'Gagal membatalkan transaksi.').message);
+        setVoidError(extractHttpResponseError(res, data, 'Gagal membatalkan transaksi.').message);
         return;
       }
       onToast(`Transaksi ${voidTarget.transaction_code} berhasil di-void & stok dikembalikan.`, 'success');
@@ -149,7 +149,7 @@ export default function ShiftSalesModal({
       void fetchTodaySales();
       onSaleVoided?.();
     } catch {
-      setVoidError('Koneksi bermasalah saat memproses void transaksi.');
+      setVoidError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setVoiding(false);
     }
@@ -159,16 +159,16 @@ export default function ShiftSalesModal({
     setWaLoadingId(saleId);
     try {
       const res = await fetch(`/api/sales/${saleId}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(`Gagal memuat detail struk ${code}.`, 'error');
+        onToast(extractHttpResponseError(res, data, `Gagal memuat detail struk ${code}.`).message, 'error');
         return;
       }
-      const data = await res.json();
       if (data.receipt) {
         setSelectedWaReceipt(data.receipt as WarungReceiptData);
       }
     } catch {
-      onToast('Koneksi bermasalah saat memuat struk WhatsApp.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setWaLoadingId(null);
     }
@@ -178,11 +178,11 @@ export default function ShiftSalesModal({
     setPrintingId(saleId);
     try {
       const res = await fetch(`/api/sales/${saleId}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(`Gagal memuat detail struk ${code}.`, 'error');
+        onToast(extractHttpResponseError(res, data, `Gagal memuat detail struk ${code}.`).message, 'error');
         return;
       }
-      const data = await res.json();
       if (data.receipt) {
         const effectiveSettings = resolveEffectivePrintSettings(
           storeSettings,
@@ -192,7 +192,7 @@ export default function ShiftSalesModal({
         onToast(`Struk ${code} dikirim ke printer.`, 'success');
       }
     } catch {
-      onToast('Koneksi bermasalah saat mencetak ulang struk.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setPrintingId(null);
     }

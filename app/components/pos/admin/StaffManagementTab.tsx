@@ -26,7 +26,7 @@ import {
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 
 interface StaffManagementTabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -50,6 +50,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
   const [branchFilter, setBranchFilter] = useState<string>('all');
   const [currentUserId, setCurrentUserId] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<StaffMember | null>(null);
@@ -68,30 +69,48 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
 
   const fetchStaff = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const [staffRes, meRes, outletsRes] = await Promise.all([
         fetch('/api/staff', { cache: 'no-store' }),
         fetch('/api/auth/me', { cache: 'no-store' }),
         fetch('/api/outlets', { cache: 'no-store' }),
       ]);
+      if (staffRes.status === 401 || meRes.status === 401 || outletsRes.status === 401) {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+          window.location.href = '/login?reason=session_expired';
+        }
+        return;
+      }
       if (staffRes.ok) {
-        const data = await staffRes.json();
+        const data = await staffRes.json().catch(() => ({}));
         setStaff(data.items || []);
+      } else {
+        const errData = await staffRes.json().catch(() => ({}));
+        const msg = extractHttpResponseError(
+          staffRes,
+          errData,
+          'Gagal memuat daftar karyawan.'
+        ).message;
+        setLoadError(msg);
+        onToast(msg, 'error');
       }
       if (meRes.ok) {
-        const me = await meRes.json();
+        const me = await meRes.json().catch(() => ({}));
         if (me.id) setCurrentUserId(me.id);
         if (me.outlet_id) setActiveOutletId(me.outlet_id);
       }
       if (outletsRes.ok) {
-        const outData = await outletsRes.json();
+        const outData = await outletsRes.json().catch(() => ({}));
         setOutlets(Array.isArray(outData.items) ? outData.items : []);
         if (outData.active_outlet_id) {
           setActiveOutletId(outData.active_outlet_id);
         }
       }
     } catch {
-      onToast('Gagal memuat daftar karyawan.', 'error');
+      const msg = 'Koneksi ke server terputus. Periksa jaringan Anda.';
+      setLoadError(msg);
+      onToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -216,7 +235,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFormError(extractApiError(data, 'Gagal menyimpan data karyawan.').message);
+        setFormError(extractHttpResponseError(res, data, 'Gagal menyimpan data karyawan.').message);
         return;
       }
 
@@ -247,7 +266,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onToast(extractApiError(data, 'Gagal mengubah status akun.').message, 'error');
+        onToast(extractHttpResponseError(res, data, 'Gagal mengubah status akun.').message, 'error');
         return;
       }
       onToast(
@@ -324,6 +343,19 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
           <div className="flex items-center justify-center h-48 text-on-surface-variant gap-2 text-xs">
             <Loader2 size={18} className="animate-spin text-on-surface-variant" aria-hidden="true" />
             <span>Memuat data karyawan...</span>
+          </div>
+        ) : loadError && staff.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center justify-center h-48 text-on-error-container bg-error-container/30 gap-2 p-6 text-center">
+            <AlertCircle size={22} className="text-error" aria-hidden="true" />
+            <p className="text-sm font-medium text-on-surface">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void fetchStaff()}
+              className="mt-1 px-4 py-2 rounded-lg bg-surface-container-highest hover:bg-surface-container-high border border-outline-variant text-on-surface text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Muat Ulang</span>
+            </button>
           </div>
         ) : staff.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-48 text-on-surface-variant gap-2 p-6 text-center">

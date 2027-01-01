@@ -329,7 +329,12 @@ test('Staff API, CSV Bulk Import API, and Sale Detail API operate safely against
     );
     assert.equal(csvRes1.status, 200);
     const csvBody1 = await csvRes1.json();
-    assert.deepEqual(csvBody1, { created: 1, updated: 0, skipped: 1 });
+    assert.deepEqual(csvBody1, {
+      created: 1,
+      updated: 0,
+      skipped: 1,
+      skipped_rows: [{ row: 2, barcode: 'CSV-INVALID', reason: 'Nama produk kosong.' }],
+    });
 
     // Second import updates the same barcode cleanly
     const csvRes2 = await importCsvRoute(
@@ -345,7 +350,7 @@ test('Staff API, CSV Bulk Import API, and Sale Detail API operate safely against
     );
     assert.equal(csvRes2.status, 200);
     const csvBody2 = await csvRes2.json();
-    assert.deepEqual(csvBody2, { created: 0, updated: 1, skipped: 0 });
+    assert.deepEqual(csvBody2, { created: 0, updated: 1, skipped: 0, skipped_rows: [] });
 
     const importedProd = (await client.query("SELECT id, name, sell_price::float, stock_qty::float FROM warung.products WHERE barcode = 'CSV-1001'")).rows[0];
     assert.equal(importedProd.name, 'Kopi Tubruk Premium');

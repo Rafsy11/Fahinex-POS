@@ -7,8 +7,16 @@ import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { MAX_CSV_IMPORT_ROWS, type CsvProductRow } from '@/lib/products/csv';
 import { apiError } from '@/lib/api/response';
 
-function validateImportRow(raw: unknown): CsvProductRow | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+const MAX_SKIPPED_ROW_DETAILS = 50;
+
+type ImportRowValidationResult =
+  | { ok: true; row: CsvProductRow }
+  | { ok: false; barcode: string; reason: string };
+
+function validateImportRow(raw: unknown): ImportRowValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, barcode: '', reason: 'Format baris tidak valid.' };
+  }
   const r = raw as Record<string, unknown>;
   const barcode = typeof r.barcode === 'string' ? r.barcode.trim().slice(0, 64) : '';
   const name = typeof r.name === 'string' ? r.name.trim().slice(0, 150) : '';
@@ -31,24 +39,34 @@ function validateImportRow(raw: unknown): CsvProductRow | null {
   const wPrice = Number(r.wholesale_price);
   const hasWholesale = Number.isFinite(wMin) && wMin >= 2 && Number.isFinite(wPrice) && wPrice > 0;
 
-  if (!barcode || !name) return null;
-  if (!Number.isFinite(sellPrice) || sellPrice <= 0) return null;
-  if (!Number.isFinite(costPrice) || costPrice < 0) return null;
-  if (!Number.isFinite(stockQty) || stockQty < 0) return null;
+  if (!barcode) return { ok: false, barcode: '', reason: 'Barcode kosong.' };
+  if (!name) return { ok: false, barcode, reason: 'Nama produk kosong.' };
+  if (!Number.isFinite(sellPrice) || sellPrice <= 0) {
+    return { ok: false, barcode, reason: 'Harga jual harus lebih dari 0.' };
+  }
+  if (!Number.isFinite(costPrice) || costPrice < 0) {
+    return { ok: false, barcode, reason: 'Harga modal tidak boleh negatif.' };
+  }
+  if (!Number.isFinite(stockQty) || stockQty < 0) {
+    return { ok: false, barcode, reason: 'Stok tidak boleh negatif.' };
+  }
 
   return {
-    barcode,
-    name,
-    category,
-    unit,
-    cost_price: Math.round(costPrice),
-    sell_price: Math.round(sellPrice),
-    stock_qty: Math.round(stockQty),
-    reorder_threshold: Number.isFinite(reorderThreshold) && reorderThreshold >= 0 ? Math.round(reorderThreshold) : 5,
-    ...(hasWholesale ? { wholesale_min_qty: Math.round(wMin), wholesale_price: Math.round(wPrice) } : {}),
-    ...(isConsignment !== undefined ? { is_consignment: isConsignment } : {}),
-    ...(supplierName !== undefined ? { consignment_supplier_name: supplierName } : {}),
-    ...(costShare !== undefined ? { consignment_cost_share: costShare } : {}),
+    ok: true,
+    row: {
+      barcode,
+      name,
+      category,
+      unit,
+      cost_price: Math.round(costPrice),
+      sell_price: Math.round(sellPrice),
+      stock_qty: Math.round(stockQty),
+      reorder_threshold: Number.isFinite(reorderThreshold) && reorderThreshold >= 0 ? Math.round(reorderThreshold) : 5,
+      ...(hasWholesale ? { wholesale_min_qty: Math.round(wMin), wholesale_price: Math.round(wPrice) } : {}),
+      ...(isConsignment !== undefined ? { is_consignment: isConsignment } : {}),
+      ...(supplierName !== undefined ? { consignment_supplier_name: supplierName } : {}),
+      ...(costShare !== undefined ? { consignment_cost_share: costShare } : {}),
+    },
   };
 }
 
@@ -70,7 +88,7 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return apiError('bad_request', 'Format JSON tidak valid.', 400);
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
   }
 
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
@@ -82,17 +100,24 @@ export async function POST(req: NextRequest) {
 
   const deduped = new Map<string, CsvProductRow>();
   let invalidCount = 0;
-  for (const item of body.rows) {
-    const valid = validateImportRow(item);
-    if (!valid) {
+  const skippedRows: Array<{ row: number; barcode: string; reason: string }> = [];
+  for (let i = 0; i < body.rows.length; i++) {
+    const result = validateImportRow(body.rows[i]);
+    if (!result.ok) {
       invalidCount++;
+      if (skippedRows.length < MAX_SKIPPED_ROW_DETAILS) {
+        skippedRows.push({ row: i + 1, barcode: result.barcode, reason: result.reason });
+      }
       continue;
     }
-    deduped.set(valid.barcode.trim().toLowerCase(), valid);
+    deduped.set(result.row.barcode.trim().toLowerCase(), result.row);
   }
 
   if (deduped.size === 0) {
-    return apiError('validation_error', 'Tidak ada baris produk yang valid untuk diimpor.', 400);
+    return apiError('validation_error', 'Tidak ada baris produk yang valid untuk diimpor.', 400, {
+      skipped: invalidCount,
+      skipped_rows: skippedRows,
+    });
   }
 
   const allRows = Array.from(deduped.values());
@@ -289,7 +314,10 @@ export async function POST(req: NextRequest) {
       status: 'success',
     });
 
-    return NextResponse.json({ created, updated, skipped: invalidCount }, { status: 200 });
+    return NextResponse.json(
+      { created, updated, skipped: invalidCount, skipped_rows: skippedRows },
+      { status: 200 }
+    );
   } catch (err) {
     if (inTx) {
       await client.query('ROLLBACK').catch(() => {});

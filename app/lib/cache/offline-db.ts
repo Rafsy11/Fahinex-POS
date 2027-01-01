@@ -9,6 +9,7 @@
  */
 
 import type { Discount } from '@/types/api';
+import { getHttpStatusFallbackMessage } from '@/lib/api/client';
 import { jakartaDate } from '@/lib/date';
 import {
   isTauriDesktop,
@@ -168,12 +169,48 @@ export function isNetworkCheckoutError(err: unknown): boolean {
 
 export type OutboxReplayClassification = 'synced' | 'conflict' | 'retry';
 
+export type OutboxReplayStopReason =
+  | 'unauthorized'
+  | 'subscription_expired'
+  | 'forbidden'
+  | 'shift_required'
+  | 'network'
+  | 'server_error';
+
+/**
+ * Maps an offline outbox conflict code into a concise Indonesian status badge label.
+ *
+ * @param code - Machine-readable conflict code from the server or replay handler.
+ * @returns User-facing Indonesian badge text.
+ * @example
+ * describeOutboxConflictCode('product_inactive'); // 'Produk Nonaktif'
+ */
+export function describeOutboxConflictCode(code?: string | null): string {
+  switch (code) {
+    case 'no_active_shift':
+    case 'shift_required':
+      return 'Shift Belum Dibuka';
+    case 'product_inactive':
+      return 'Produk Nonaktif';
+    case 'product_not_found':
+      return 'Produk Dihapus';
+    case 'insufficient_stock':
+    case 'INSUFFICIENT_STOCK':
+    case 'price_mismatch':
+      return 'Konflik Stok / Harga';
+    case 'discount_limit_exceeded':
+      return 'Batas Diskon';
+    default:
+      return 'Perlu Tinjauan';
+  }
+}
+
 /**
  * Classifies an HTTP response from replaying a queued offline sale against `POST /api/sales`.
  *
  * @param status - HTTP response status code.
  * @param body - Parsed JSON error/response body (if any).
- * @returns `'synced'` on success/idempotent replay, `'conflict'` on unrecoverable business conflict (`400`/`409`/`422`), or `'retry'` on transient auth/5xx failure.
+ * @returns `'synced'` on success/idempotent replay, `'conflict'` on unrecoverable business conflict (`400`/`409`/`422`), or `'retry'` on transient auth/shift/5xx failure.
  * @example
  * classifyOutboxReplayOutcome(409, { error: { code: 'INSUFFICIENT_STOCK' } }); // 'conflict'
  */
@@ -189,7 +226,11 @@ export function classifyOutboxReplayOutcome(
       body && typeof body === 'object' && 'error' in body && body.error && typeof body.error === 'object'
         ? String((body.error as { code?: unknown }).code ?? '')
         : '';
-    if (code === 'checkout_in_progress') {
+    if (
+      code === 'checkout_in_progress' ||
+      code === 'no_active_shift' ||
+      code === 'shift_required'
+    ) {
       return 'retry';
     }
     return 'conflict';
@@ -209,6 +250,8 @@ export interface OutboxReplaySummary {
   conflictKeys: string[];
   retriedKeys: string[];
   stoppedEarly: boolean;
+  stoppedReason?: OutboxReplayStopReason;
+  stoppedMessage?: string;
 }
 
 /**
@@ -249,14 +292,18 @@ export async function replayOutboxSequentially(
     } catch {
       summary.retriedKeys.push(entry.checkout_key);
       summary.stoppedEarly = true;
-      await handlers?.onRetry?.(entry, 'Koneksi terputus saat sinkronisasi.');
+      summary.stoppedReason = 'network';
+      summary.stoppedMessage = 'Koneksi terputus saat sinkronisasi.';
+      await handlers?.onRetry?.(entry, summary.stoppedMessage);
       break;
     }
 
     if (result.networkError) {
       summary.retriedKeys.push(entry.checkout_key);
       summary.stoppedEarly = true;
-      await handlers?.onRetry?.(entry, 'Koneksi belum stabil. Sinkronisasi dijeda.');
+      summary.stoppedReason = 'network';
+      summary.stoppedMessage = 'Koneksi belum stabil. Sinkronisasi dijeda.';
+      await handlers?.onRetry?.(entry, summary.stoppedMessage);
       break;
     }
 
@@ -279,7 +326,11 @@ export async function replayOutboxSequentially(
         ? parsedBody.error
         : typeof parsedBody?.error === 'object' && parsedBody?.error?.message
         ? parsedBody.error.message
-        : parsedBody?.message || `Gagal sinkronisasi (HTTP ${result.status}).`;
+        : parsedBody?.message ||
+          getHttpStatusFallbackMessage(
+            result.status,
+            `Gagal sinkronisasi (HTTP ${result.status}).`
+          );
 
     if (classification === 'conflict') {
       summary.conflictKeys.push(entry.checkout_key);
@@ -289,8 +340,35 @@ export async function replayOutboxSequentially(
 
     summary.retriedKeys.push(entry.checkout_key);
     await handlers?.onRetry?.(entry, errorMessage);
-    if (result.status === 401 || result.status === 403 || result.status >= 500) {
+    if (errorCode === 'no_active_shift' || errorCode === 'shift_required') {
       summary.stoppedEarly = true;
+      summary.stoppedReason = 'shift_required';
+      summary.stoppedMessage = errorMessage;
+      break;
+    }
+    if (result.status === 401) {
+      summary.stoppedEarly = true;
+      summary.stoppedReason = 'unauthorized';
+      summary.stoppedMessage = errorMessage;
+      break;
+    }
+    if (result.status === 402) {
+      summary.stoppedEarly = true;
+      summary.stoppedReason = 'subscription_expired';
+      summary.stoppedMessage = errorMessage;
+      break;
+    }
+    if (result.status === 403) {
+      summary.stoppedEarly = true;
+      summary.stoppedReason =
+        errorCode === 'tenant_suspended' ? 'subscription_expired' : 'forbidden';
+      summary.stoppedMessage = errorMessage;
+      break;
+    }
+    if (result.status >= 500) {
+      summary.stoppedEarly = true;
+      summary.stoppedReason = 'server_error';
+      summary.stoppedMessage = errorMessage;
       break;
     }
   }

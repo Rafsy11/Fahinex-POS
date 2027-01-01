@@ -4,6 +4,7 @@ import React, { useState, useCallback } from 'react';
 import { Wallet, Loader2 } from 'lucide-react';
 import type { SessionHistory } from '@/types/api';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
+import { extractHttpResponseError } from '@/lib/api/client';
 
 interface TabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -25,13 +26,17 @@ export function SessionsTab({ onToast }: TabProps) {
     try {
       const res = await fetch('/api/cashier-sessions');
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         setSessions(data.items || []);
       } else {
-        onToast('Gagal memuat riwayat sesi kasir.', 'error');
+        const err = await res.json().catch(() => ({}));
+        onToast(
+          extractHttpResponseError(res, err, 'Gagal memuat riwayat sesi kasir.').message,
+          'error'
+        );
       }
     } catch {
-      onToast('Koneksi database bermasalah.', 'error');
+      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
     } finally {
       setLoadingSessions(false);
     }

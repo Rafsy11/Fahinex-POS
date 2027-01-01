@@ -41,16 +41,33 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
   const userId = req.headers.get('x-user-id') ?? undefined;
 
+  let body: unknown;
   try {
-    const body = await req.json();
+    body = await req.json();
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
+
+  try {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return apiError('bad_request', 'Payload pembaruan tidak valid.', 400);
     }
 
     const validated = productFields.partial().strict().safeParse(body);
     if (!validated.success) {
+      const invalidFields = Array.from(
+        new Set(
+          validated.error.issues.map(issue =>
+            issue.path.length > 0 ? issue.path.join('.') : 'payload'
+          )
+        )
+      );
+      const message =
+        invalidFields.length > 0
+          ? `Nilai produk tidak valid pada field: ${invalidFields.join(', ')}.`
+          : 'Nilai produk tidak valid.';
       return NextResponse.json(
-        { error: { code: 'validation_error', message: 'Nilai produk tidak valid.', details: validated.error.issues } },
+        { error: { code: 'validation_error', message, details: validated.error.issues } },
         { status: 400 }
       );
     }

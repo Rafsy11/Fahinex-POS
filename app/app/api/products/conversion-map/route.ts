@@ -33,6 +33,20 @@ export async function GET(req: NextRequest) {
   }
 }
 
+class StockBusinessError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'StockBusinessError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 /** POST: Create a new conversion mapping */
 export async function POST(req: NextRequest) {
   const forbidden = requireRole(req, MANAGEMENT_ROLES);
@@ -45,11 +59,22 @@ export async function POST(req: NextRequest) {
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/products/conversion-map');
   if (rateLimited) return rateLimited;
 
+  let body: Record<string, unknown>;
   try {
-    const { source_product_id, dest_product_id, conversion_ratio, auto_convert } = await req.json();
+    const rawBody: unknown = await req.json();
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return apiError('bad_request', 'Payload peta konversi tidak valid.', 400);
+    }
+    body = rawBody as Record<string, unknown>;
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
 
-    const sourceId = parseUuidParam(source_product_id);
-    const destId = parseUuidParam(dest_product_id);
+  try {
+    const { source_product_id, dest_product_id, conversion_ratio, auto_convert } = body;
+
+    const sourceId = parseUuidParam(source_product_id as string | null | undefined);
+    const destId = parseUuidParam(dest_product_id as string | null | undefined);
     if (!sourceId || !destId || !conversion_ratio) {
       return apiError('bad_request', 'Parameter tidak lengkap atau ID produk tidak valid.', 400);
     }
@@ -64,12 +89,38 @@ export async function POST(req: NextRequest) {
     }
 
     const item = await withTenantTransaction(tenantCtx, async client => {
-      const check = await client.query(
-        'SELECT id FROM warung.products WHERE id = ANY($1::uuid[]) AND is_active = true',
+      const check = await client.query<{ id: string; name: string; is_active: boolean }>(
+        'SELECT id, name, is_active FROM warung.products WHERE id = ANY($1::uuid[])',
         [[sourceId, destId]]
       );
-      if (check.rows.length < 2) {
-        return null;
+      const foundById = new Map(check.rows.map(r => [r.id.toLowerCase(), r]));
+      const src = foundById.get(sourceId);
+      const dst = foundById.get(destId);
+      if (!src) {
+        throw new StockBusinessError('product_not_found', 'Produk sumber tidak ditemukan.', 404, {
+          product_id: sourceId,
+        });
+      }
+      if (!dst) {
+        throw new StockBusinessError('product_not_found', 'Produk tujuan tidak ditemukan.', 404, {
+          product_id: destId,
+        });
+      }
+      if (!src.is_active) {
+        throw new StockBusinessError(
+          'product_inactive',
+          `Produk sumber "${src.name}" sudah dinonaktifkan.`,
+          409,
+          { product_id: src.id, name: src.name }
+        );
+      }
+      if (!dst.is_active) {
+        throw new StockBusinessError(
+          'product_inactive',
+          `Produk tujuan "${dst.name}" sudah dinonaktifkan.`,
+          409,
+          { product_id: dst.id, name: dst.name }
+        );
       }
       const { rows } = await client.query(
         `INSERT INTO warung.product_conversion_map (source_product_id, dest_product_id, conversion_ratio, auto_convert)
@@ -81,12 +132,12 @@ export async function POST(req: NextRequest) {
       );
       return rows[0];
     });
-    if (!item) {
-      return apiError('not_found', 'Produk sumber atau tujuan tidak ditemukan.', 404);
-    }
 
     return NextResponse.json({ success: true, item });
   } catch (err) {
+    if (err instanceof StockBusinessError) {
+      return apiError(err.code, err.message, err.status, err.details);
+    }
     console.error('Error creating conversion map:', err);
     return apiError('internal_error', 'Gagal menyimpan peta konversi.', 500);
   }
@@ -104,9 +155,19 @@ export async function DELETE(req: NextRequest) {
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/products/conversion-map');
   if (rateLimited) return rateLimited;
 
+  let body: Record<string, unknown>;
   try {
-    const { id: rawId } = await req.json();
-    const id = parseUuidParam(rawId);
+    const rawBody: unknown = await req.json();
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return apiError('bad_request', 'Payload hapus peta konversi tidak valid.', 400);
+    }
+    body = rawBody as Record<string, unknown>;
+  } catch {
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
+  }
+
+  try {
+    const id = parseUuidParam(body.id as string | null | undefined);
     if (!id) {
       return apiError('invalid_uuid', 'ID peta konversi tidak valid.', 400);
     }

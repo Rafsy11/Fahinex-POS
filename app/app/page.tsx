@@ -12,7 +12,7 @@ import CatalogPosView from '@/components/pos/CatalogPosView';
 import PaymentPanel, { type PaymentMethod } from '@/components/pos/PaymentPanel';
 import { useGlobalHotkeys } from '@/lib/keyboard/useGlobalHotkeys';
 import { calculateOrderTax } from '@/lib/pos/tax';
-import { extractApiError } from '@/lib/api/client';
+import { extractHttpResponseError } from '@/lib/api/client';
 import {
   openCashDrawerIfSupported,
   printReceipt,
@@ -54,6 +54,7 @@ import {
 } from '@/lib/cache/product-cache';
 import {
   buildOfflineScopeKey,
+  describeOutboxConflictCode,
   generateOfflineReceiptCode,
   idbDeleteOfflineSale,
   idbListOfflineSales,
@@ -336,6 +337,7 @@ export default function PosDashboard() {
 
   const [activeSession, setActiveSession] = useState<CashSession | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [sessionLoadError, setSessionLoadError] = useState('');
   const [showCloseSessionModal, setShowCloseSessionModal] = useState(false);
   const [logoutAfterShiftClose, setLogoutAfterShiftClose] = useState(false);
   const [adminRefreshSignal, setAdminRefreshSignal] = useState(0);
@@ -496,14 +498,62 @@ export default function PosDashboard() {
     []
   );
 
+  const redirectToSessionExpired = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.href = '/login?reason=session_expired';
+    }
+  }, []);
+
+  const fetchActiveSession = useCallback(async () => {
+    setCheckingSession(true);
+    setSessionLoadError('');
+    try {
+      const res = await fetch('/api/cashier-sessions/active', { cache: 'no-store' });
+      if (res.status === 401) {
+        redirectToSessionExpired();
+        return;
+      }
+      const sData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSessionLoadError(
+          extractHttpResponseError(res, sData, 'Gagal memeriksa sesi kasir aktif.').message
+        );
+        return;
+      }
+      setActiveSession(sData.session ?? null);
+      if (sData.session) {
+        void fetchCashStatus();
+      } else {
+        setCashStatus(null);
+      }
+    } catch {
+      setSessionLoadError(
+        'Gagal memeriksa sesi kasir karena koneksi ke server terputus. Periksa jaringan Anda.'
+      );
+    } finally {
+      setCheckingSession(false);
+    }
+  }, [fetchCashStatus, redirectToSessionExpired]);
+
   // Fetch current user details on load to get the role (guarded against StrictMode duplicate bootstrap)
   const bootstrapDoneRef = useRef(false);
   useEffect(() => {
     if (bootstrapDoneRef.current) return;
     bootstrapDoneRef.current = true;
-    fetch('/api/auth/me')
-      .then(res => res.json())
-      .then(data => {
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then(async res => {
+        if (res.status === 401) {
+          redirectToSessionExpired();
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setSessionLoadError(
+            extractHttpResponseError(res, data, 'Gagal memuat profil pengguna.').message
+          );
+          setCheckingSession(false);
+          return;
+        }
         if (data.role) {
           const nextTenantId = typeof data.tenant_id === 'string' ? data.tenant_id : '';
           const nextOutletId = typeof data.outlet_id === 'string' ? data.outlet_id : '';
@@ -560,16 +610,7 @@ export default function PosDashboard() {
         }
         // Check active session (warehouse role never opens cash register sessions)
         if (data.role !== 'warehouse') {
-          fetch('/api/cashier-sessions/active')
-            .then(res => res.json())
-            .then(sData => {
-              setActiveSession(sData.session);
-              setCheckingSession(false);
-              if (sData.session) {
-                fetchCashStatus();
-              }
-            })
-            .catch(() => setCheckingSession(false));
+          await fetchActiveSession();
         } else {
           setCheckingSession(false);
         }
@@ -577,7 +618,7 @@ export default function PosDashboard() {
         // Check if catalog has at least 1 product for Day-1 onboarding / admin workspace
         if (isManagementRole(data.role)) {
           fetch('/api/products?limit=1')
-            .then(res => (res.ok ? res.json() : null))
+            .then(pRes => (pRes.ok ? pRes.json() : null))
             .then(pData => {
               if (pData && typeof pData.total === 'number') {
                 setHasCatalogProducts(pData.total > 0);
@@ -589,8 +630,13 @@ export default function PosDashboard() {
           void fetchExpiringAlertItems();
         }
       })
-      .catch(() => setCheckingSession(false));
-  }, [fetchCashStatus, fetchExpiringAlertItems, exchangeDesktopSessionGrant]);
+      .catch(() => {
+        setSessionLoadError(
+          'Koneksi ke server terputus saat memuat sesi pengguna. Periksa jaringan Anda.'
+        );
+        setCheckingSession(false);
+      });
+  }, [fetchActiveSession, fetchExpiringAlertItems, exchangeDesktopSessionGrant, redirectToSessionExpired]);
 
   const refreshOutlets = useCallback(async () => {
     try {
@@ -622,7 +668,11 @@ export default function PosDashboard() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showToast(data?.error?.message || 'Gagal berpindah cabang.', 'error');
+          if (res.status === 401) {
+            redirectToSessionExpired();
+            return;
+          }
+          showToast(extractHttpResponseError(res, data, 'Gagal berpindah cabang.').message, 'error');
           return;
         }
         draftReady.current = false;
@@ -663,16 +713,7 @@ export default function PosDashboard() {
             : []),
         ]);
 
-        const sessionRes = await fetch('/api/cashier-sessions/active', { cache: 'no-store' });
-        if (sessionRes.ok) {
-          const sData = await sessionRes.json();
-          setActiveSession(sData.session ?? null);
-          if (sData.session) {
-            void fetchCashStatus();
-          } else {
-            setCashStatus(null);
-          }
-        }
+        await fetchActiveSession();
 
         showToast(`Berpindah ke cabang "${data.outlet_name || 'baru'}".`, 'success');
       } catch {
@@ -692,9 +733,10 @@ export default function PosDashboard() {
       refreshSettings,
       fetchActiveDiscounts,
       refreshOutlets,
-      fetchCashStatus,
+      fetchActiveSession,
       fetchExpiringAlertItems,
       exchangeDesktopSessionGrant,
+      redirectToSessionExpired,
       userId,
       userRole,
     ]
@@ -1124,12 +1166,22 @@ export default function PosDashboard() {
 
     try {
       const res = await fetch(`/api/products/lookup?barcode=${encodeURIComponent(barcode)}`);
+      if (res.status === 401) {
+        redirectToSessionExpired();
+        return;
+      }
       if (res.status === 404) {
         setQuickAddBarcode(barcode);
         return;
       }
       if (!res.ok) {
-        showToast('Gagal membaca produk. Coba lagi.', 'error');
+        const errBody = await res.json().catch(() => ({}));
+        const parsedErr = extractHttpResponseError(res, errBody, 'Gagal membaca produk. Coba lagi.');
+        if (res.status === 409 && parsedErr.code === 'product_inactive') {
+          showToast(parsedErr.message, 'warning');
+          return;
+        }
+        showToast(parsedErr.message, 'error');
         return;
       }
       const { data } = await res.json();
@@ -1159,7 +1211,7 @@ export default function PosDashboard() {
         showToast('Koneksi bermasalah dan produk tidak ada di katalog lokal.', 'error');
       }
     }
-  }, [applyCart, isOffline, reportTransportFailure, showToast]);
+  }, [applyCart, isOffline, reportTransportFailure, redirectToSessionExpired, showToast]);
 
   // ── Catalog selection with explicit quantity (from Kasir Tambah Barang modal) ─
   const handleAddCatalogItemWithQty = useCallback(async (barcode: string, qty: number) => {
@@ -1228,12 +1280,26 @@ export default function PosDashboard() {
 
     try {
       const res = await fetch(`/api/products/lookup?barcode=${encodeURIComponent(barcode)}`);
+      if (res.status === 401) {
+        redirectToSessionExpired();
+        return;
+      }
       if (res.status === 404) {
         setQuickAddBarcode(barcode);
         return;
       }
       if (!res.ok) {
-        showToast('Gagal membaca produk dari katalog. Coba lagi.', 'error');
+        const errBody = await res.json().catch(() => ({}));
+        const parsedErr = extractHttpResponseError(
+          res,
+          errBody,
+          'Gagal membaca produk dari katalog. Coba lagi.'
+        );
+        if (res.status === 409 && parsedErr.code === 'product_inactive') {
+          showToast(parsedErr.message, 'warning');
+          return;
+        }
+        showToast(parsedErr.message, 'error');
         return;
       }
       const { data } = await res.json();
@@ -1250,7 +1316,7 @@ export default function PosDashboard() {
         showToast('Koneksi bermasalah dan produk tidak ada di katalog lokal.', 'error');
       }
     }
-  }, [applyCart, isOffline, reportTransportFailure, showToast]);
+  }, [applyCart, isOffline, reportTransportFailure, redirectToSessionExpired, showToast]);
 
   // ── Quick Add Product → inject into cart after save ────────────────────────
   const handleQuickAddSaved = useCallback((product: { id: string; barcode: string; name: string; price: number; stock: number }, qty = 1) => {
@@ -1392,10 +1458,23 @@ export default function PosDashboard() {
               'Langganan toko berakhir. Sinkronisasi dijeda sementara (data lokal tetap aman).',
             'warning'
           );
+        } else if (report.status === 'tenant_suspended') {
+          showToast(
+            report.message ||
+              'Akun toko sedang ditangguhkan. Sinkronisasi dijeda sementara (data lokal tetap aman).',
+            'warning'
+          );
+        } else if (report.status === 'forbidden') {
+          showToast(
+            report.message || 'Akun Anda tidak memiliki izin untuk menyinkronkan antrean ini.',
+            'error'
+          );
         } else if (report.status === 'shift_required') {
           showToast('Buka shift kasir terlebih dahulu sebelum menyinkronkan transaksi offline.', 'warning');
         } else if (report.status === 'auth_required') {
           showToast('Sesi sinkronisasi desktop perlu login ulang.', 'warning');
+        } else if (report.status === 'error') {
+          showToast(report.message || 'Gagal menyinkronkan antrean desktop.', 'error');
         } else if (report.status === 'offline' && options?.notifyEmpty) {
           showToast('Perangkat masih offline. Sinkronisasi akan berjalan otomatis saat terhubung.', 'warning');
         } else if (report.status === 'idle' && options?.notifyEmpty) {
@@ -1475,6 +1554,32 @@ export default function PosDashboard() {
         void refreshProductCache(true);
         void fetchCashStatus();
       }
+      if (summary.stoppedReason === 'unauthorized') {
+        showToast(
+          summary.stoppedMessage ||
+            'Sesi Anda telah berakhir. Silakan masuk kembali untuk melanjutkan sinkronisasi.',
+          'warning'
+        );
+        redirectToSessionExpired();
+      } else if (summary.stoppedReason === 'subscription_expired') {
+        showToast(
+          summary.stoppedMessage ||
+            'Masa langganan toko telah berakhir. Sinkronisasi dijeda sementara (data lokal tetap aman).',
+          'warning'
+        );
+      } else if (summary.stoppedReason === 'shift_required') {
+        showToast(
+          summary.stoppedMessage ||
+            'Buka shift kasir terlebih dahulu sebelum menyinkronkan transaksi offline.',
+          'warning'
+        );
+      } else if (summary.stoppedReason === 'forbidden') {
+        showToast(
+          summary.stoppedMessage ||
+            'Akses ditolak saat menyinkronkan transaksi offline.',
+          'error'
+        );
+      }
       if (summary.conflictKeys.length > 0) {
         showToast(
           `${summary.conflictKeys.length} transaksi offline mengalami konflik stok/harga. Buka Antrean Offline untuk meninjau.`,
@@ -1488,7 +1593,7 @@ export default function PosDashboard() {
       outboxSyncBusyRef.current = false;
       setSyncingOutbox(false);
     }
-  }, [reloadOfflineOutbox, showToast, fetchCashStatus, exchangeDesktopSessionGrant]);
+  }, [reloadOfflineOutbox, showToast, fetchCashStatus, exchangeDesktopSessionGrant, redirectToSessionExpired]);
 
   const handleRetryConflictEntry = useCallback(async (checkoutKey: string) => {
     const scopeKey = buildOfflineScopeKey(tenantIdRef.current, outletIdRef.current);
@@ -1707,7 +1812,7 @@ export default function PosDashboard() {
         /* Proceed without localStorage journal when unavailable */
       }
 
-      const enqueueOfflineCashSale = async () => {
+      const enqueueOfflineCashSale = async (): Promise<boolean> => {
         const scopeKey = buildOfflineScopeKey(tenantIdRef.current, outletIdRef.current);
         const offlineCode = generateOfflineReceiptCode();
         const receiptItems = cart.map(i => ({
@@ -1782,7 +1887,7 @@ export default function PosDashboard() {
               lowerErr.includes('scope');
             if (!isInfraFallbackAllowed) {
               showToast(`Gagal menyimpan transaksi offline: ${errMsg}`, 'error');
-              throw sqliteErr;
+              return false;
             }
             console.warn('offlineCheckoutCash failed, attempting outbox enqueue fallback:', sqliteErr);
             try {
@@ -1797,11 +1902,20 @@ export default function PosDashboard() {
                   ? queueErr.message
                   : errMsg || 'Penyimpanan offline desktop belum siap.';
               showToast(`Gagal menyimpan transaksi offline: ${msg}`, 'error');
-              throw queueErr;
+              return false;
             }
           }
         } else {
-          await idbSaveOfflineSale(entry);
+          try {
+            await idbSaveOfflineSale(entry);
+          } catch (queueErr) {
+            const msg =
+              queueErr instanceof Error
+                ? queueErr.message
+                : 'Penyimpanan antrean offline browser gagal.';
+            showToast(`Gagal menyimpan transaksi offline: ${msg}`, 'error');
+            return false;
+          }
         }
         await reloadOfflineOutbox();
         try { localStorage.removeItem(journalKey); } catch { /* ignore */ }
@@ -1848,6 +1962,7 @@ export default function PosDashboard() {
           `Transaksi Tunai (${offlineCode}) disimpan di antrean offline. Sinkronisasi otomatis berjalan saat online.`,
           'warning'
         );
+        return true;
       };
 
       if (isOffline && method === 'CASH') {
@@ -1871,6 +1986,11 @@ export default function PosDashboard() {
         throw networkErr;
       }
       if (!res.ok) {
+        if (res.status === 401) {
+          showToast('Sesi Anda telah berakhir. Silakan masuk kembali.', 'warning');
+          redirectToSessionExpired();
+          return;
+        }
         const err = await res.json().catch(() => ({}));
         if (res.status === 400 || res.status === 403 || res.status === 409) {
           try { localStorage.removeItem(journalKey); } catch { /* ignore */ }
@@ -1925,7 +2045,11 @@ export default function PosDashboard() {
           applyCart(reconciled);
           void refreshProductCache(true);
         }
-        const extracted = extractApiError(err, 'Data pembayaran tidak valid. Periksa nominal dan produk.');
+        const extracted = extractHttpResponseError(
+          res,
+          err,
+          'Data pembayaran tidak valid. Periksa nominal dan produk.'
+        );
         showToast(extracted.message, 'error');
         return;
       }
@@ -1992,7 +2116,7 @@ export default function PosDashboard() {
         enteredPendingQris
       );
     }
-  }, [cart, paying, isOffline, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, stageCartToDesktop]);
+  }, [cart, paying, isOffline, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, redirectToSessionExpired, stageCartToDesktop]);
 
   const handleReprint = useCallback(() => {
     if (lastReceiptRef.current) {
@@ -2095,7 +2219,11 @@ export default function PosDashboard() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setCashMoveError(extractApiError(data, 'Gagal mencatat mutasi kas laci.').message);
+        if (res.status === 401) {
+          redirectToSessionExpired();
+          return;
+        }
+        setCashMoveError(extractHttpResponseError(res, data, 'Gagal mencatat mutasi kas laci.').message);
         return;
       }
       setCashMoveAmountRaw('');
@@ -2106,11 +2234,11 @@ export default function PosDashboard() {
       );
       await Promise.all([fetchCashStatus(), fetchCashMovements()]);
     } catch {
-      setCashMoveError('Koneksi bermasalah saat menyimpan mutasi kas.');
+      setCashMoveError('Koneksi ke server terputus saat menyimpan mutasi kas.');
     } finally {
       setCashMoveBusy(false);
     }
-  }, [cashMoveBusy, cashMoveAmountRaw, cashMoveReason, cashMoveType, showToast, fetchCashStatus, fetchCashMovements]);
+  }, [cashMoveBusy, cashMoveAmountRaw, cashMoveReason, cashMoveType, showToast, fetchCashStatus, fetchCashMovements, redirectToSessionExpired]);
 
   const handleClearCartWithConfirm = useCallback(() => {
     if (cartRef.current.length === 0) return;
@@ -2275,6 +2403,28 @@ export default function PosDashboard() {
               void updateSettings({ onboarding_dismissed: true });
             }}
           />
+        )}
+
+        {mode === 'warung' && sessionLoadError && (
+          <div
+            id="session-load-error-banner"
+            role="alert"
+            className="px-3.5 py-2.5 rounded-xl border border-error/30 bg-error-container text-on-error-container flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle size={15} className="shrink-0" aria-hidden="true" />
+              <span className="font-medium leading-snug">{sessionLoadError}</span>
+            </div>
+            <button
+              type="button"
+              disabled={checkingSession}
+              onClick={() => void fetchActiveSession()}
+              className="px-3 py-1.5 rounded-lg bg-surface-container-lowest/90 hover:bg-surface-container-lowest text-on-surface border border-outline-variant text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={checkingSession ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
         )}
 
         {(isOffline || (mode === 'warung' && offlineOutbox.length > 0)) && (
@@ -2869,6 +3019,7 @@ export default function PosDashboard() {
       {mode === 'warung' &&
         (isManagementRole(userRole) || userRole === 'cashier') &&
         !checkingSession &&
+        !sessionLoadError &&
         !activeSession && (
         <CashSessionModal
           mode="open"
@@ -3046,7 +3197,7 @@ export default function PosDashboard() {
               const isSyncing = entry.status === 'syncing';
               const canDelete = isManagementRole(userRole) && (isConflict || isDeadLetter);
               const statusLabel = isConflict
-                ? 'Konflik Stok / Harga'
+                ? describeOutboxConflictCode(entry.conflict_code)
                 : isDeadLetter
                   ? 'Gagal Permanen'
                   : isSyncing

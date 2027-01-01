@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return apiError('bad_request', 'Format JSON tidak valid.', 400);
+    return apiError('invalid_json', 'Format JSON tidak valid.', 400);
   }
 
   const parsed = opnameCommitSchema.safeParse(body);
@@ -156,19 +156,42 @@ export async function POST(req: NextRequest) {
       barcode: string | null;
       stock_qty: string | number;
       cost_price: string | number;
+      is_active: boolean;
     }>(
-      `SELECT id, name, barcode, stock_qty, cost_price
+      `SELECT id, name, barcode, stock_qty, cost_price, is_active
        FROM warung.products
-       WHERE id = ANY($1::uuid[]) AND is_active = true
+       WHERE id = ANY($1::uuid[])
        ORDER BY id ASC
        FOR UPDATE`,
       [productIds]
     );
 
-    if (prodRes.rows.length !== productIds.length) {
+    const foundById = new Map(prodRes.rows.map(row => [row.id.toLowerCase(), row]));
+    const missingIds = productIds.filter(id => !foundById.has(id));
+    const inactiveProducts = prodRes.rows
+      .filter(row => !row.is_active)
+      .map(row => ({ id: row.id, name: row.name }));
+
+    if (missingIds.length > 0) {
       await client.query('ROLLBACK');
       inTx = false;
-      return apiError('not_found', 'Sebagian produk tidak ditemukan atau sudah nonaktif.', 404);
+      return apiError(
+        'product_not_found',
+        `${missingIds.length} produk tidak ditemukan di katalog cabang ini.`,
+        404,
+        { missing_ids: missingIds, inactive_products: inactiveProducts }
+      );
+    }
+
+    if (inactiveProducts.length > 0) {
+      await client.query('ROLLBACK');
+      inTx = false;
+      return apiError(
+        'product_inactive',
+        `Sebagian produk sudah dinonaktifkan: ${inactiveProducts.map(p => p.name).join(', ')}.`,
+        409,
+        { missing_ids: missingIds, inactive_products: inactiveProducts }
+      );
     }
 
     const code = generateOpnameCode();
