@@ -57,17 +57,16 @@
         <div class="settings-container">
           <header class="settings-page-head">
             <div>
-              <h1 id="desktop-settings-heading">Pengaturan Desktop &amp; Perangkat</h1>
+              <h1 id="desktop-settings-heading">Pengaturan Perangkat</h1>
               <p class="settings-page-subtitle">
-                Koneksi server toko, printer struk native, performa perangkat, dan opsi lanjutan.
+                Koneksi cloud, printer struk, dan jalankan otomatis saat komputer menyala.
               </p>
               <span class="setup-hint" id="setup-hint"></span>
             </div>
           </header>
 
           <div class="no-ipc-banner hidden" id="no-ipc-banner" role="alert">
-            <span>Runtime Desktop (IPC Tauri) tidak terdeteksi. Fitur simpan, cetak, dan perangkat keras dinonaktifkan.</span>
-            <span class="meta-pill">NO IPC</span>
+            <span>Aplikasi desktop belum siap. Fitur simpan, cetak, dan perangkat keras dinonaktifkan.</span>
           </div>
 
           <div class="status-bar" id="status-bar" role="status" aria-live="polite" data-tone="info">
@@ -92,7 +91,7 @@
           </section>
 
           <form id="launcher-form" novalidate>
-            <!-- Fieldset 1: Koneksi Server & Performa -->
+            <!-- Fieldset 1: Koneksi Cloud & Mulai Otomatis -->
             <fieldset class="settings-fieldset">
               <legend>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -100,10 +99,18 @@
                   <path d="M2 12h20" />
                   <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
                 </svg>
-                <span>Koneksi server &amp; performa</span>
+                <span>Koneksi Cloud</span>
               </legend>
 
-              <div class="field">
+              <div id="server-url-locked-row" class="server-locked-row hidden">
+                <div class="server-locked-copy">
+                  <span class="server-locked-title">Server Cloud: Fahinex POS</span>
+                  <span id="server-url-locked-value" class="server-locked-url">—</span>
+                </div>
+                <button type="button" id="btn-test-connection-locked" class="btn">Cek Koneksi</button>
+              </div>
+
+              <div id="server-url-edit-row" class="field">
                 <label for="server-url">URL Server Toko</label>
                 <div class="input-action-row">
                   <input
@@ -113,52 +120,24 @@
                     autocomplete="off"
                     spellcheck="false"
                     placeholder="https://pos.toko-anda.com"
-                    required
                   >
-                  <button type="button" id="btn-test-connection" class="btn">Tes Koneksi</button>
+                  <button type="button" id="btn-test-connection" class="btn">Cek Koneksi</button>
                 </div>
                 <span class="hint">
                   Masukkan alamat server toko (HTTPS). Jika server sedang tidak terjangkau, aplikasi otomatis membuka Kasir Offline.
                 </span>
               </div>
 
-              <div class="field">
-                <span id="low-spec-mode-label" class="field-label">Mode Perangkat Hemat (Low-Spec / PC Kentang)</span>
-                <div class="radio-card-group" role="radiogroup" aria-labelledby="low-spec-mode-label">
-                  <label class="radio-card">
-                    <input type="radio" name="low_spec_mode" value="auto" checked>
-                    <span class="radio-card-copy">
-                      <span class="radio-card-title">Otomatis (Disarankan)</span>
-                      <span class="radio-card-desc">Aktif otomatis bila RAM &le; 4 GB atau CPU &le; 2 core.</span>
-                    </span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="low_spec_mode" value="on">
-                    <span class="radio-card-copy">
-                      <span class="radio-card-title">Selalu Aktif</span>
-                      <span class="radio-card-desc">Matikan akselerasi GPU WebView untuk PC kasir lawas.</span>
-                    </span>
-                  </label>
-                  <label class="radio-card">
-                    <input type="radio" name="low_spec_mode" value="off">
-                    <span class="radio-card-copy">
-                      <span class="radio-card-title">Nonaktif</span>
-                      <span class="radio-card-desc">Gunakan performa grafis penuh (PC spesifikasi menengah/tinggi).</span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-
               <label class="switch-row" for="autostart-enabled">
                 <span class="switch-row-copy">
                   <span class="switch-row-title">Jalankan otomatis saat komputer menyala</span>
-                  <span class="switch-row-desc">Membuka Fahinex POS langsung ketika PC kasir dinyalakan (Autostart OS).</span>
+                  <span class="switch-row-desc">Membuka Fahinex POS langsung ketika komputer kasir dinyalakan.</span>
                 </span>
                 <input id="autostart-enabled" name="autostart_enabled" type="checkbox" role="switch" aria-checked="false" class="fahinex-switch">
               </label>
             </fieldset>
 
-            <!-- Fieldset 2: Printer Struk Native (Always visible) -->
+            <!-- Fieldset 2: Printer Struk (Always visible) -->
             <fieldset class="settings-fieldset">
               <legend>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -166,29 +145,29 @@
                   <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
                   <rect width="12" height="8" x="6" y="14" rx="1" />
                 </svg>
-                <span>Printer struk native (ESC/POS)</span>
+                <span>Printer Struk</span>
               </legend>
 
               <div class="card-header-row">
                 <span class="hint">Pilih koneksi printer thermal untuk cetak struk langsung tanpa dialog browser.</span>
-                <span class="meta-pill" id="summary-printer-meta">OS Spooler</span>
+                <span class="meta-pill" id="summary-printer-meta">Printer USB / Windows</span>
               </div>
 
               <div class="field">
-                <label for="printer-transport">Transport Printer</label>
+                <label for="printer-transport">Jenis Koneksi Printer</label>
                 <select id="printer-transport" name="printer_transport">
-                  <option value="spooler">OS Spooler (USB / Driver Sistem)</option>
-                  <option value="tcp">LAN TCP/IP (Port 9100–9109)</option>
-                  <option value="serial">Serial / COM Port</option>
+                  <option value="spooler">Printer USB / Windows</option>
+                  <option value="tcp">Printer Jaringan (LAN)</option>
+                  <option value="serial">Port Serial / COM</option>
                 </select>
               </div>
 
               <div id="spooler-fields">
                 <div class="field">
-                  <label for="printer-name">Printer Sistem</label>
+                  <label for="printer-name">Pilih Printer</label>
                   <div class="input-action-row">
                     <select id="printer-name" name="printer_name">
-                      <option value="">(Printer Default OS)</option>
+                      <option value="">(Printer Default Komputer)</option>
                     </select>
                     <button type="button" id="btn-refresh-printers" class="btn">Muat Ulang</button>
                   </div>
@@ -197,11 +176,11 @@
 
               <div id="tcp-fields" class="grid-2 hidden">
                 <div class="field">
-                  <label for="printer-tcp-host">IP Printer LAN (Privat)</label>
+                  <label for="printer-tcp-host">Alamat IP Printer Jaringan</label>
                   <input id="printer-tcp-host" name="printer_tcp_host" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.200">
                 </div>
                 <div class="field">
-                  <label for="printer-tcp-port">Port TCP (9100–9109)</label>
+                  <label for="printer-tcp-port">Port (9100–9109)</label>
                   <input id="printer-tcp-port" name="printer_tcp_port" type="number" min="9100" max="9109" value="9100">
                 </div>
               </div>
@@ -232,7 +211,7 @@
             </fieldset>
 
             <!-- Collapsible Advanced Options Group -->
-            <details class="settings-disclosure">
+            <details class="settings-disclosure" id="advanced-settings-disclosure">
               <summary>
                 <span class="summary-left">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -246,26 +225,62 @@
                     <line x1="8" x2="8" y1="10" y2="14" />
                     <line x1="16" x2="16" y1="18" y2="22" />
                   </svg>
-                  <span>Pengaturan Lanjutan (Opsional)</span>
+                  <span>Pengaturan Lanjutan (Teknisi)</span>
                 </span>
-                <span class="summary-meta">Kiosk, Timbangan, Display, Update &amp; Log</span>
+                <span class="summary-meta">Hemat Daya, Layar Penuh, Perangkat, Pembaruan &amp; Log</span>
               </summary>
 
               <div class="disclosure-body">
-                <!-- Mode Kiosk & PIN -->
+                <!-- Mode Perangkat Hemat -->
                 <details class="settings-disclosure nested-card">
                   <summary>
-                    <span class="summary-left"><span>Mode Kiosk &amp; PIN Keluar</span></span>
+                    <span class="summary-left"><span>Mode Perangkat Hemat</span></span>
+                    <span class="summary-meta">Komputer Spesifikasi Rendah</span>
+                  </summary>
+                  <div class="disclosure-body">
+                    <div class="field">
+                      <span id="low-spec-mode-label" class="field-label">Mode Perangkat Hemat (Komputer Spesifikasi Rendah)</span>
+                      <div class="radio-card-group" role="radiogroup" aria-labelledby="low-spec-mode-label">
+                        <label class="radio-card">
+                          <input type="radio" name="low_spec_mode" value="auto" checked>
+                          <span class="radio-card-copy">
+                            <span class="radio-card-title">Otomatis (Disarankan)</span>
+                            <span class="radio-card-desc">Aktif otomatis bila RAM &le; 4 GB atau CPU &le; 2 core.</span>
+                          </span>
+                        </label>
+                        <label class="radio-card">
+                          <input type="radio" name="low_spec_mode" value="on">
+                          <span class="radio-card-copy">
+                            <span class="radio-card-title">Selalu Aktif</span>
+                            <span class="radio-card-desc">Kurangi beban tampilan grafis untuk komputer kasir lama.</span>
+                          </span>
+                        </label>
+                        <label class="radio-card">
+                          <input type="radio" name="low_spec_mode" value="off">
+                          <span class="radio-card-copy">
+                            <span class="radio-card-title">Nonaktif</span>
+                            <span class="radio-card-desc">Gunakan performa tampilan penuh.</span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <!-- Mode Layar Penuh Kasir & PIN -->
+                <details class="settings-disclosure nested-card">
+                  <summary>
+                    <span class="summary-left"><span>Mode Layar Penuh Kasir &amp; PIN Keluar</span></span>
                     <span class="summary-meta" id="kiosk-pin-status">PIN belum diatur</span>
                   </summary>
                   <div class="disclosure-body">
                     <div class="card-header-row">
-                      <span class="hint">Tekan Ctrl+Shift+K (Cmd+Shift+K di macOS) untuk keluar dari Mode Kiosk.</span>
-                      <button type="button" id="btn-toggle-kiosk" class="btn">Aktifkan Kiosk</button>
+                      <span class="hint">Tekan Ctrl+Shift+K (Cmd+Shift+K di macOS) untuk keluar dari Mode Layar Penuh Kasir.</span>
+                      <button type="button" id="btn-toggle-kiosk" class="btn">Aktifkan Layar Penuh</button>
                     </div>
                     <div class="switch-grid">
                       <label class="switch-row" for="kiosk-mode">
-                        <span class="switch-row-title">Mulai dalam Kiosk</span>
+                        <span class="switch-row-title">Mulai dalam Layar Penuh</span>
                         <input id="kiosk-mode" name="kiosk_mode" type="checkbox" role="switch" aria-checked="false" class="fahinex-switch">
                       </label>
                       <label class="switch-row" for="kiosk-always-on-top">
@@ -273,17 +288,17 @@
                         <input id="kiosk-always-on-top" name="kiosk_always_on_top" type="checkbox" role="switch" aria-checked="false" class="fahinex-switch">
                       </label>
                       <label class="switch-row" for="kiosk-hide-decorations">
-                        <span class="switch-row-title">Sembunyikan bingkai</span>
+                        <span class="switch-row-title">Sembunyikan bingkai jendela</span>
                         <input id="kiosk-hide-decorations" name="kiosk_hide_decorations" type="checkbox" role="switch" aria-checked="false" class="fahinex-switch">
                       </label>
                       <label class="switch-row" for="kiosk-shortcut-guard">
-                        <span class="switch-row-title">Blokir reload / DevTools</span>
+                        <span class="switch-row-title">Kunci pintasan keluar/muat ulang</span>
                         <input id="kiosk-shortcut-guard" name="kiosk_shortcut_guard" type="checkbox" role="switch" aria-checked="true" checked class="fahinex-switch">
                       </label>
                     </div>
 
                     <hr class="section-divider">
-                    <div class="device-summary-title">PIN Keluar Mode Kiosk</div>
+                    <div class="device-summary-title">PIN Keluar Layar Penuh</div>
                     <div class="grid-2">
                       <div class="field">
                         <label for="kiosk-current-pin">PIN Saat Ini</label>
@@ -295,17 +310,17 @@
                       </div>
                     </div>
                     <div class="btn-group">
-                      <button type="button" id="btn-set-kiosk-pin" class="btn">Simpan PIN Kiosk</button>
+                      <button type="button" id="btn-set-kiosk-pin" class="btn">Simpan PIN</button>
                       <button type="button" id="btn-clear-kiosk-pin" class="btn btn-danger-soft">Hapus PIN</button>
                     </div>
                   </div>
                 </details>
 
-                <!-- Perangkat Keras POS -->
-                <details class="settings-disclosure nested-card">
+                <!-- Perangkat Keras Lanjutan -->
+                <details class="settings-disclosure nested-card" id="hardware-advanced-disclosure">
                   <summary>
-                    <span class="summary-left"><span>Perangkat Keras POS</span></span>
-                    <span class="summary-meta">Timbangan, Display &amp; Barcode HID</span>
+                    <span class="summary-left"><span>Perangkat Keras Lanjutan</span></span>
+                    <span class="summary-meta">Timbangan, Layar Pelanggan &amp; Scanner</span>
                   </summary>
                   <div class="disclosure-body">
                     <label class="switch-row" for="scale-enabled">
@@ -315,53 +330,58 @@
                       </span>
                       <input id="scale-enabled" name="scale_enabled" type="checkbox" role="switch" aria-checked="false" class="fahinex-switch">
                     </label>
-                    <div class="grid-2">
-                      <div class="field">
-                        <label for="scale-port">Port Serial Timbangan</label>
-                        <select id="scale-port" name="scale_port">
-                          <option value="">(Pilih Port Serial)</option>
-                        </select>
-                      </div>
-                      <div class="field">
-                        <label for="scale-baud-rate">Baud Rate &amp; Protokol</label>
-                        <div class="grid-2">
-                          <select id="scale-baud-rate" name="scale_baud_rate">
-                            <option value="9600">9600</option>
-                            <option value="19200">19200</option>
-                            <option value="38400">38400</option>
-                            <option value="115200">115200</option>
-                          </select>
-                          <select id="scale-protocol" name="scale_protocol" aria-label="Protokol timbangan">
-                            <option value="auto">Otomatis</option>
-                            <option value="cas">CAS</option>
-                            <option value="toledo">Toledo</option>
-                            <option value="generic">Generic ASCII</option>
+                    <div id="scale-fields" class="hidden">
+                      <div class="grid-2">
+                        <div class="field">
+                          <label for="scale-port">Port Serial Timbangan</label>
+                          <select id="scale-port" name="scale_port">
+                            <option value="">(Pilih Port Serial)</option>
                           </select>
                         </div>
+                        <div class="field">
+                          <label for="scale-baud-rate">Baud Rate &amp; Protokol</label>
+                          <div class="grid-2">
+                            <select id="scale-baud-rate" name="scale_baud_rate">
+                              <option value="9600">9600</option>
+                              <option value="19200">19200</option>
+                              <option value="38400">38400</option>
+                              <option value="115200">115200</option>
+                            </select>
+                            <select id="scale-protocol" name="scale_protocol" aria-label="Protokol timbangan">
+                              <option value="auto">Otomatis</option>
+                              <option value="cas">CAS</option>
+                              <option value="toledo">Toledo</option>
+                              <option value="generic">Generic ASCII</option>
+                            </select>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <div class="btn-group">
-                      <button type="button" id="btn-test-scale" class="btn">Uji Baca Timbangan</button>
-                      <button type="button" id="btn-tare-scale" class="btn">Tare / Nol</button>
-                      <span class="hint" id="scale-test-result"></span>
+                      <div class="btn-group" style="margin-top: 0.5rem;">
+                        <button type="button" id="btn-test-scale" class="btn">Uji Baca Timbangan</button>
+                        <button type="button" id="btn-tare-scale" class="btn">Tare / Nol</button>
+                        <span class="hint" id="scale-test-result"></span>
+                      </div>
                     </div>
 
                     <hr class="section-divider">
-                    <div class="grid-2">
-                      <div class="field">
-                        <label for="customer-display-mode">Layar Pelanggan</label>
-                        <select id="customer-display-mode" name="customer_display_mode">
-                          <option value="off">Nonaktif</option>
-                          <option value="serial_vfd">Pole Display VFD 2x20 (Serial)</option>
-                          <option value="secondary_window">Monitor Kedua (Jendela Sekunder)</option>
-                        </select>
-                      </div>
-                      <div class="field">
-                        <label for="customer-display-port">Port VFD &amp; Baud Rate</label>
-                        <div class="grid-2">
+                    <div class="field">
+                      <label for="customer-display-mode">Layar Pelanggan</label>
+                      <select id="customer-display-mode" name="customer_display_mode">
+                        <option value="off">Nonaktif</option>
+                        <option value="serial_vfd">Layar Pole VFD 2x20 (Serial)</option>
+                        <option value="secondary_window">Monitor Kedua</option>
+                      </select>
+                    </div>
+                    <div id="customer-display-serial-fields" class="hidden">
+                      <div class="grid-2">
+                        <div class="field">
+                          <label for="customer-display-port">Port VFD</label>
                           <select id="customer-display-port" name="customer_display_port">
                             <option value="">(Pilih Port Serial)</option>
                           </select>
+                        </div>
+                        <div class="field">
+                          <label for="customer-display-baud-rate">Baud Rate VFD</label>
                           <select id="customer-display-baud-rate" name="customer_display_baud_rate" aria-label="Baud rate layar pelanggan">
                             <option value="9600">9600</option>
                             <option value="19200">19200</option>
@@ -371,85 +391,81 @@
                         </div>
                       </div>
                     </div>
-                    <div class="btn-group">
-                      <button type="button" id="btn-toggle-secondary-display" class="btn">Buka / Tutup Layar Kedua</button>
+                    <div id="customer-display-actions" class="btn-group hidden">
+                      <button type="button" id="btn-toggle-secondary-display" class="btn hidden">Buka / Tutup Layar Kedua</button>
                       <button type="button" id="btn-test-customer-display" class="btn">Uji Tampil Pelanggan</button>
                     </div>
 
                     <hr class="section-divider">
-                    <div class="grid-2">
-                      <div class="field">
-                        <label for="barcode-hid-mode">Mode Barcode Scanner</label>
-                        <select id="barcode-hid-mode" name="barcode_hid_mode">
-                          <option value="wedge">Keyboard Wedge (&lt;35ms)</option>
-                          <option value="serial">Serial Virtual-COM</option>
-                          <option value="raw_hid">USB Raw HID (Device Pinning)</option>
+                    <div class="field">
+                      <label for="barcode-hid-mode">Mode Barcode Scanner</label>
+                      <select id="barcode-hid-mode" name="barcode_hid_mode">
+                        <option value="wedge">Scanner USB Standar (Otomatis)</option>
+                        <option value="serial">Serial Virtual-COM</option>
+                        <option value="raw_hid">USB Raw HID (Teknisi)</option>
+                      </select>
+                    </div>
+                    <div id="barcode-raw-hid-fields" class="field hidden">
+                      <label for="barcode-hid-vid-pid">VID:PID Scanner</label>
+                      <input id="barcode-hid-vid-pid" name="barcode_hid_vid_pid" type="text" autocomplete="off" spellcheck="false" placeholder="05e0:1200">
+                    </div>
+                    <div id="barcode-serial-fields" class="field hidden">
+                      <label for="barcode-serial-port">Port Serial Barcode &amp; Baud Rate</label>
+                      <div class="grid-2">
+                        <select id="barcode-serial-port" name="barcode_serial_port">
+                          <option value="">(Pilih Port Serial)</option>
+                        </select>
+                        <select id="barcode-baud-rate" name="barcode_baud_rate" aria-label="Baud rate scanner barcode">
+                          <option value="9600">9600</option>
+                          <option value="19200">19200</option>
+                          <option value="38400">38400</option>
+                          <option value="115200">115200</option>
                         </select>
                       </div>
-                      <div class="field">
-                        <label for="barcode-hid-vid-pid">VID:PID Scanner (Wajib Raw HID)</label>
-                        <input id="barcode-hid-vid-pid" name="barcode_hid_vid_pid" type="text" autocomplete="off" spellcheck="false" placeholder="05e0:1200">
-                      </div>
                     </div>
-                    <div class="grid-2">
-                      <div class="field">
-                        <label for="barcode-serial-port">Port Serial Barcode &amp; Baud Rate</label>
-                        <div class="grid-2">
-                          <select id="barcode-serial-port" name="barcode_serial_port">
-                            <option value="">(Pilih Port Serial)</option>
-                          </select>
-                          <select id="barcode-baud-rate" name="barcode_baud_rate" aria-label="Baud rate scanner barcode">
-                            <option value="9600">9600</option>
-                            <option value="19200">19200</option>
-                            <option value="38400">38400</option>
-                            <option value="115200">115200</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div class="field">
-                        <label for="barcode-device-select">Perangkat Terdeteksi</label>
-                        <div class="input-action-row">
-                          <select id="barcode-device-select">
-                            <option value="">(Muat daftar perangkat...)</option>
-                          </select>
-                          <button type="button" id="btn-refresh-barcode-devices" class="btn">Scan</button>
-                        </div>
+                    <div id="barcode-device-scan-field" class="field hidden">
+                      <label for="barcode-device-select">Perangkat Terdeteksi</label>
+                      <div class="input-action-row">
+                        <select id="barcode-device-select">
+                          <option value="">(Muat daftar perangkat...)</option>
+                        </select>
+                        <button type="button" id="btn-refresh-barcode-devices" class="btn">Pindai</button>
                       </div>
                     </div>
                   </div>
                 </details>
 
-                <!-- Auto-Updater -->
+                <!-- Pembaruan Aplikasi -->
                 <details class="settings-disclosure nested-card">
                   <summary>
-                    <span class="summary-left"><span>Auto-Updater Bertanda Tangan</span></span>
-                    <span class="summary-meta">Verifikasi Minisign</span>
+                    <span class="summary-left"><span>Pembaruan Aplikasi</span></span>
+                    <span class="summary-meta">Pemeriksaan versi terbaru</span>
                   </summary>
                   <div class="disclosure-body">
                     <label class="switch-row" for="auto-update-enabled">
-                      <span class="switch-row-title">Aktifkan pemeriksaan update otomatis</span>
+                      <span class="switch-row-title">Periksa pembaruan otomatis</span>
                       <input id="auto-update-enabled" name="auto_update_enabled" type="checkbox" role="switch" aria-checked="true" checked class="fahinex-switch">
                     </label>
                     <div class="btn-group">
-                      <button type="button" id="btn-check-update" class="btn">Periksa Update</button>
-                      <button type="button" id="btn-install-update" class="btn btn-primary hidden">Pasang Update</button>
+                      <button type="button" id="btn-check-update" class="btn">Periksa Pembaruan</button>
+                      <button type="button" id="btn-install-update" class="btn btn-primary hidden">Pasang Pembaruan</button>
                     </div>
-                    <div class="update-status" id="update-status">Pembaruan otomatis diverifikasi dengan kunci rilis resmi bawaan Fahinex.</div>
+                    <div class="update-status" id="update-status">Pembaruan otomatis akan memeriksa versi resmi terbaru dari Fahinex.</div>
                   </div>
                 </details>
 
-                <!-- Diagnostik & Log -->
-                <details class="settings-disclosure nested-card">
+                <!-- Log & Diagnostik -->
+                <details class="settings-disclosure nested-card" id="logs-diagnostics-disclosure">
                   <summary>
-                    <span class="summary-left"><span>Diagnostik &amp; Log Aplikasi</span></span>
-                    <span class="summary-meta">Maks 2 MB × 5 file</span>
+                    <span class="summary-left"><span>Log &amp; Diagnostik</span></span>
+                    <span class="summary-meta">Bantuan teknis</span>
                   </summary>
                   <div class="disclosure-body">
                     <div class="card-header-row">
-                      <span class="hint">Riwayat log lokal untuk investigasi teknis.</span>
-                      <button type="button" id="btn-refresh-logs" class="btn">Muat Diagnostik Log</button>
+                      <span class="hint">Riwayat catatan aplikasi lokal untuk bantuan teknis.</span>
+                      <button type="button" id="btn-refresh-logs" class="btn">Muat Log</button>
                     </div>
-                    <div class="update-status" id="log-diag-meta">Log lokal berputar otomatis (maks 2 MB x 5 file).</div>
+                    <div class="update-status" id="log-diag-meta">Log belum dimuat.</div>
                     <pre id="log-diag-lines" class="log-pre"></pre>
                   </div>
                 </details>

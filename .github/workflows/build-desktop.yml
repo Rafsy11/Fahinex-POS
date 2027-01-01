@@ -259,7 +259,6 @@ jobs:
             desktop/ci-artifacts/appimage/*.AppImage
             desktop/ci-artifacts/appimage/*.AppImage.tar.gz
             desktop/ci-artifacts/appimage/*.sig
-            desktop/ci-artifacts/**/*.tar.gz
             desktop/ci-artifacts/**/latest.json
 
   publish-release:

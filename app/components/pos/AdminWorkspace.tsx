@@ -100,7 +100,7 @@ const LoyaltyMembersTab = dynamic(() => import('./admin/LoyaltyMembersTab'), {
 });
 const OperationalExpensesTab = dynamic(() => import('./admin/OperationalExpensesTab'), {
   ssr: false,
-  loading: () => <TabLoader label="Memuat buku pengeluaran OPEX..." />,
+  loading: () => <TabLoader label="Memuat buku biaya operasional..." />,
 });
 const AuditTrailTab = dynamic(() => import('./admin/AuditTrailTab'), {
   ssr: false,
@@ -168,6 +168,7 @@ interface AdminWorkspaceProps {
   onSwitchOutlet?: (outletId: string) => void;
   onOutletsChanged?: () => void;
   refreshSignal?: number;
+  localCupsPrintEnabled?: boolean;
 }
 
 interface NavItem {
@@ -199,6 +200,7 @@ export default function AdminWorkspace({
   onSwitchOutlet,
   onOutletsChanged,
   refreshSignal = 0,
+  localCupsPrintEnabled = false,
 }: AdminWorkspaceProps) {
   const isOwner = isOwnerRole(userRole);
   const sanitizeTab = useCallback(
@@ -509,7 +511,7 @@ export default function AdminWorkspace({
     ...(isOwner
       ? [{ id: 'accounting' as const, label: 'Laba Rugi & Neraca', icon: <TrendingUp size={16} /> }]
       : []),
-    { id: 'expenses', label: 'Pengeluaran (OPEX)', icon: <Receipt size={16} />, buttonId: 'btn-admin-tab-expenses' },
+    { id: 'expenses', label: 'Biaya Operasional', icon: <Receipt size={16} />, buttonId: 'btn-admin-tab-expenses' },
     ...(loyaltyEnabled
       ? [{ id: 'loyalty' as const, label: 'Member & Stempel', icon: <Award size={16} />, buttonId: 'btn-admin-tab-loyalty' }]
       : []),
@@ -720,6 +722,7 @@ export default function AdminWorkspace({
             outletId={outletId}
             onSwitchOutlet={onSwitchOutlet}
             onOutletsChanged={onOutletsChanged}
+            localCupsPrintEnabled={localCupsPrintEnabled}
           />
         )}
 

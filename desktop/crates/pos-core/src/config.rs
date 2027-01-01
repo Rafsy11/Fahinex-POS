@@ -60,15 +60,29 @@ pub enum BarcodeCaptureMode {
     RawHid,
 }
 
+/// Returns the normalized compile-time SaaS server URL when
+/// `build_url` is non-empty and passes strict URL validation.
+fn resolve_compiled_saas_server_url_with(build_url: Option<&str>) -> Option<String> {
+    let raw = build_url.map(str::trim).filter(|s| !s.is_empty())?;
+    validate_and_normalize_server_url(raw).ok()
+}
+
+/// Returns the compiled SaaS server URL when `FAHINEX_DEFAULT_SERVER_URL`
+/// is set to a non-empty, valid URL at build time.
+pub fn compiled_saas_server_url() -> Option<String> {
+    resolve_compiled_saas_server_url_with(option_env!("FAHINEX_DEFAULT_SERVER_URL"))
+}
+
+/// Returns `true` when `server_url` is locked to a compile-time SaaS URL.
+pub fn is_server_url_locked() -> bool {
+    compiled_saas_server_url().is_some()
+}
+
 /// Resolves the default POS server URL from an optional compile-time URL string,
 /// validating it strictly and falling back to [`DEFAULT_SERVER_URL`] when unset or invalid.
 pub fn resolve_default_server_url_with(build_url: Option<&str>) -> String {
-    if let Some(raw) = build_url.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(normalized) = validate_and_normalize_server_url(raw) {
-            return normalized;
-        }
-    }
-    DEFAULT_SERVER_URL.to_string()
+    resolve_compiled_saas_server_url_with(build_url)
+        .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string())
 }
 
 fn default_server_url() -> String {
@@ -321,24 +335,39 @@ pub fn validate_and_normalize_config(mut config: DesktopConfig) -> Result<Deskto
     Ok(config)
 }
 
-/// Loads desktop configuration from `path`, falling back to defaults when missing or unreadable.
-pub fn load_config_from_path(path: &Path) -> DesktopConfig {
+/// Loads desktop configuration from `path` with an optional compile-time SaaS URL.
+/// When `build_url` is valid, `server_url` is always locked to that URL (migrating
+/// legacy values such as `http://localhost:3000`) while preserving printer, hardware,
+/// and kiosk settings.
+pub fn load_config_from_path_with_build_url(path: &Path, build_url: Option<&str>) -> DesktopConfig {
+    let locked_url = resolve_compiled_saas_server_url_with(build_url);
+    let fallback = || DesktopConfig {
+        server_url: locked_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string()),
+        ..DesktopConfig::default()
+    };
+
     let contents = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DesktopConfig::default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return fallback(),
         Err(err) => {
             eprintln!("[fahinex-desktop] failed to read {}: {err}", path.display());
-            return DesktopConfig::default();
+            return fallback();
         }
     };
 
-    let parsed: DesktopConfig = match serde_json::from_str(&contents) {
+    let mut parsed: DesktopConfig = match serde_json::from_str(&contents) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("[fahinex-desktop] invalid JSON in {}: {err}", path.display());
-            return DesktopConfig::default();
+            return fallback();
         }
     };
+
+    if let Some(ref url) = locked_url {
+        parsed.server_url = url.clone();
+    }
 
     match validate_and_normalize_config(parsed) {
         Ok(valid) => valid,
@@ -347,9 +376,14 @@ pub fn load_config_from_path(path: &Path) -> DesktopConfig {
                 "[fahinex-desktop] invalid config values in {}: {err}",
                 path.display()
             );
-            DesktopConfig::default()
+            fallback()
         }
     }
+}
+
+/// Loads desktop configuration from `path`, falling back to defaults when missing or unreadable.
+pub fn load_config_from_path(path: &Path) -> DesktopConfig {
+    load_config_from_path_with_build_url(path, option_env!("FAHINEX_DEFAULT_SERVER_URL"))
 }
 
 /// Atomically writes validated configuration to `path` via temp file + sync + rename.
@@ -674,5 +708,47 @@ mod tests {
             resolve_default_server_url_with(Some("http://pos.fahinex.com")),
             DEFAULT_SERVER_URL
         );
+    }
+
+    #[test]
+    fn locks_and_migrates_legacy_localhost_url_when_build_url_present() {
+        let dir = unique_temp_dir("saas-lock");
+        let path = config_path_in_dir(&dir);
+
+        let legacy = DesktopConfig {
+            server_url: "http://localhost:3000".to_string(),
+            printer_transport: PrinterTransport::Tcp,
+            printer_name: "EPSON TM-T82".to_string(),
+            printer_tcp_host: "192.168.1.200".to_string(),
+            printer_tcp_port: 9101,
+            kiosk_mode: true,
+            scale_enabled: true,
+            scale_port: "COM4".to_string(),
+            autostart_enabled: true,
+            ..DesktopConfig::default()
+        };
+        save_config_to_path(&path, &legacy).expect("save should succeed");
+
+        let locked = load_config_from_path_with_build_url(&path, Some("https://pos.fahinex.com"));
+        assert_eq!(locked.server_url, "https://pos.fahinex.com");
+        assert_eq!(locked.printer_transport, PrinterTransport::Tcp);
+        assert_eq!(locked.printer_name, "EPSON TM-T82");
+        assert_eq!(locked.printer_tcp_host, "192.168.1.200");
+        assert_eq!(locked.printer_tcp_port, 9101);
+        assert!(locked.kiosk_mode);
+        assert!(locked.scale_enabled);
+        assert_eq!(locked.scale_port, "COM4");
+        assert!(locked.autostart_enabled);
+
+        let unlocked = load_config_from_path_with_build_url(&path, None);
+        assert_eq!(unlocked.server_url, "http://localhost:3000");
+
+        let missing = load_config_from_path_with_build_url(
+            &config_path_in_dir(&dir.join("missing")),
+            Some("https://pos.fahinex.com/"),
+        );
+        assert_eq!(missing.server_url, "https://pos.fahinex.com");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

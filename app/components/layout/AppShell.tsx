@@ -57,6 +57,7 @@ type AppShellProps = {
   onCloseSessionForLogout?: () => void;
   isAiOpen?: boolean;
   onToggleAi?: () => void;
+  aiAssistantEnabled?: boolean;
   isShortcutsOpen?: boolean;
   onToggleShortcuts?: () => void;
   isCalculatorOpen?: boolean;
@@ -95,6 +96,7 @@ export default function AppShell({
   onCloseSessionForLogout,
   isAiOpen = false,
   onToggleAi,
+  aiAssistantEnabled = false,
   isShortcutsOpen = false,
   onToggleShortcuts,
   isCalculatorOpen = false,
@@ -190,6 +192,7 @@ export default function AppShell({
 
   const wasOnlineRef = useRef<boolean | null>(null);
   const warnedBatteryRef = useRef(false);
+  const releaseToastShownRef = useRef(false);
   const utilityContainerRef = useRef<HTMLDivElement>(null);
   const utilityBtnRef = useRef<HTMLButtonElement>(null);
   const utilityMenuRef = useRef<HTMLDivElement>(null);
@@ -303,15 +306,19 @@ export default function AppShell({
       return;
     }
     if (seen === APP_RELEASE_VERSION) return;
+    const canAutoNotify = isManagementRole(userRole) || userRole === 'warehouse';
     const timer = setTimeout(() => {
       setHasUnseenRelease(true);
-      showToast(
-        `Pembaruan Fahinex v${APP_RELEASE_VERSION}: lihat ringkasan perubahan di menu "Apa yang Baru".`,
-        'info'
-      );
+      if (canAutoNotify && !releaseToastShownRef.current) {
+        releaseToastShownRef.current = true;
+        showToast(
+          `Pembaruan Fahinex v${APP_RELEASE_VERSION}: lihat ringkasan perubahan di menu "Apa yang Baru".`,
+          'info'
+        );
+      }
     }, 900);
     return () => clearTimeout(timer);
-  }, [showToast]);
+  }, [showToast, userRole]);
 
   const markReleaseNotesSeen = useCallback(() => {
     setHasUnseenRelease(false);
@@ -788,8 +795,8 @@ export default function AppShell({
             </button>
           )}
 
-          {/* Direct Control 1: Velo Assistant (Owner-only) */}
-          {isOwner && onToggleAi && (
+          {/* Direct Control 1: Velo Assistant (Owner-only, requires LLM capability flag) */}
+          {isOwner && aiAssistantEnabled && onToggleAi && (
             <button
               id="btn-toggle-ai"
               type="button"
@@ -1220,6 +1227,7 @@ export default function AppShell({
         userRole={userRole}
         onReprint={onReprint}
         onToggleAi={onToggleAi}
+        aiAssistantEnabled={aiAssistantEnabled}
         onToggleShortcuts={onToggleShortcuts}
         onToggleCalculator={onToggleCalculator}
         onOpenShiftHistory={userRole !== 'warehouse' ? onOpenShiftHistory : undefined}

@@ -13,6 +13,7 @@ interface BottomNavProps {
   userRole?: string;
   onReprint?: () => void;
   onToggleAi?: () => void;
+  aiAssistantEnabled?: boolean;
   onToggleShortcuts?: () => void;
   onToggleCalculator?: () => void;
   onOpenShiftHistory?: () => void;
@@ -34,6 +35,7 @@ export default function BottomNav({
   userRole,
   onReprint,
   onToggleAi,
+  aiAssistantEnabled = false,
   onToggleShortcuts,
   onToggleCalculator,
   onOpenShiftHistory,
@@ -107,7 +109,7 @@ export default function BottomNav({
           </div>
 
             <div className="grid grid-cols-3 gap-2">
-              {isOwner && onToggleAi && (
+              {isOwner && aiAssistantEnabled && onToggleAi && (
                 <button
                   type="button"
                   onClick={() => { onToggleAi(); setShowMenu(false); }}

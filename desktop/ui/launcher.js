@@ -16,7 +16,11 @@
     hwCpu: document.getElementById('hw-cpu'),
     hwMode: document.getElementById('hw-mode'),
     form: document.getElementById('launcher-form'),
+    serverUrlLockedRow: document.getElementById('server-url-locked-row'),
+    serverUrlLockedValue: document.getElementById('server-url-locked-value'),
+    serverUrlEditRow: document.getElementById('server-url-edit-row'),
     serverUrl: document.getElementById('server-url'),
+    btnTestConnectionLocked: document.getElementById('btn-test-connection-locked'),
     printerTransport: document.getElementById('printer-transport'),
     spoolerFields: document.getElementById('spooler-fields'),
     tcpFields: document.getElementById('tcp-fields'),
@@ -36,7 +40,10 @@
     btnSetKioskPin: document.getElementById('btn-set-kiosk-pin'),
     btnClearKioskPin: document.getElementById('btn-clear-kiosk-pin'),
     autostartEnabled: document.getElementById('autostart-enabled'),
+    hardwareAdvancedDisclosure: document.getElementById('hardware-advanced-disclosure'),
+    logsDiagnosticsDisclosure: document.getElementById('logs-diagnostics-disclosure'),
     scaleEnabled: document.getElementById('scale-enabled'),
+    scaleFields: document.getElementById('scale-fields'),
     scalePort: document.getElementById('scale-port'),
     scaleBaudRate: document.getElementById('scale-baud-rate'),
     scaleProtocol: document.getElementById('scale-protocol'),
@@ -44,11 +51,16 @@
     btnTareScale: document.getElementById('btn-tare-scale'),
     scaleTestResult: document.getElementById('scale-test-result'),
     customerDisplayMode: document.getElementById('customer-display-mode'),
+    customerDisplaySerialFields: document.getElementById('customer-display-serial-fields'),
+    customerDisplayActions: document.getElementById('customer-display-actions'),
     customerDisplayPort: document.getElementById('customer-display-port'),
     customerDisplayBaudRate: document.getElementById('customer-display-baud-rate'),
     btnToggleSecondaryDisplay: document.getElementById('btn-toggle-secondary-display'),
     btnTestCustomerDisplay: document.getElementById('btn-test-customer-display'),
     barcodeHidMode: document.getElementById('barcode-hid-mode'),
+    barcodeRawHidFields: document.getElementById('barcode-raw-hid-fields'),
+    barcodeSerialFields: document.getElementById('barcode-serial-fields'),
+    barcodeDeviceScanField: document.getElementById('barcode-device-scan-field'),
     barcodeSerialPort: document.getElementById('barcode-serial-port'),
     barcodeBaudRate: document.getElementById('barcode-baud-rate'),
     barcodeHidVidPid: document.getElementById('barcode-hid-vid-pid'),
@@ -78,6 +90,9 @@
   };
 
   var loadedConfig = {};
+  var serverUrlLocked = false;
+  var logsLoadedOnce = false;
+  var barcodeDevicesLoadedOnce = false;
   var secondaryDisplayOpen = false;
   var kioskPinConfigured = false;
   var THEME_STORAGE_KEY = 'theme';
@@ -156,6 +171,7 @@
       el.btnSave,
       el.btnRetry,
       el.btnTestConnection,
+      el.btnTestConnectionLocked,
       el.btnRefresh,
       el.btnTestPrint,
       el.btnTestDrawer,
@@ -177,17 +193,68 @@
     }
   }
 
+  function updateServerUrlLockUi() {
+    if (el.serverUrlLockedRow) {
+      el.serverUrlLockedRow.classList.toggle('hidden', !serverUrlLocked);
+    }
+    if (el.serverUrlEditRow) {
+      el.serverUrlEditRow.classList.toggle('hidden', serverUrlLocked);
+    }
+    if (el.serverUrl) {
+      el.serverUrl.disabled = serverUrlLocked;
+    }
+  }
+
+  function updateAdvancedHardwareFields() {
+    if (el.scaleFields && el.scaleEnabled) {
+      el.scaleFields.classList.toggle('hidden', !el.scaleEnabled.checked);
+    }
+    var cdMode = el.customerDisplayMode ? el.customerDisplayMode.value : 'off';
+    if (el.customerDisplaySerialFields) {
+      el.customerDisplaySerialFields.classList.toggle('hidden', cdMode !== 'serial_vfd');
+    }
+    if (el.customerDisplayActions) {
+      el.customerDisplayActions.classList.toggle('hidden', cdMode === 'off');
+    }
+    if (el.btnToggleSecondaryDisplay) {
+      el.btnToggleSecondaryDisplay.classList.toggle('hidden', cdMode !== 'secondary_window');
+    }
+    var bcMode = el.barcodeHidMode ? el.barcodeHidMode.value : 'wedge';
+    if (el.barcodeRawHidFields) {
+      el.barcodeRawHidFields.classList.toggle('hidden', bcMode !== 'raw_hid');
+    }
+    if (el.barcodeSerialFields) {
+      el.barcodeSerialFields.classList.toggle('hidden', bcMode !== 'serial');
+    }
+    if (el.barcodeDeviceScanField) {
+      el.barcodeDeviceScanField.classList.toggle('hidden', bcMode === 'wedge');
+    }
+  }
+
   function updateTransportFields() {
     var transport = el.printerTransport.value;
     el.spoolerFields.classList.toggle('hidden', transport !== 'spooler');
     el.tcpFields.classList.toggle('hidden', transport !== 'tcp');
     el.serialFields.classList.toggle('hidden', transport !== 'serial');
     if (el.summaryPrinterMeta) {
-      var labelMap = { spooler: 'OS Spooler', tcp: 'LAN TCP/IP', serial: 'Serial / COM' };
-      var metaLabel = labelMap[transport] || 'Spooler / LAN / Serial';
+      var labelMap = {
+        spooler: 'Printer USB / Windows',
+        tcp: 'Printer Jaringan (LAN)',
+        serial: 'Port Serial / COM',
+      };
+      var metaLabel = labelMap[transport] || 'Printer Struk';
       el.summaryPrinterMeta.textContent = metaLabel;
       el.summaryPrinterMeta.setAttribute('title', metaLabel);
     }
+  }
+
+  function getActiveServerUrl() {
+    if (serverUrlLocked) {
+      return loadedConfig && loadedConfig.server_url
+        ? String(loadedConfig.server_url).trim()
+        : '';
+    }
+    return el.serverUrl ? el.serverUrl.value.trim() : '';
   }
 
   function readConfigFromForm() {
@@ -198,8 +265,8 @@
     var cdBaud = Number.parseInt(el.customerDisplayBaudRate.value, 10);
     var bcBaud = Number.parseInt(el.barcodeBaudRate.value, 10);
 
-    return Object.assign({}, loadedConfig, {
-      server_url: el.serverUrl.value.trim(),
+    var next = Object.assign({}, loadedConfig, {
+      server_url: getActiveServerUrl(),
       low_spec_mode: modeInput ? modeInput.value : 'auto',
       autostart_enabled: Boolean(el.autostartEnabled && el.autostartEnabled.checked),
       printer_transport: el.printerTransport.value,
@@ -213,8 +280,6 @@
       kiosk_hide_decorations: Boolean(el.kioskHideDecorations.checked),
       kiosk_shortcut_guard: Boolean(el.kioskShortcutGuard.checked),
       auto_update_enabled: Boolean(el.autoUpdateEnabled.checked),
-      updater_endpoints: [],
-      updater_pubkey: '',
       scale_enabled: Boolean(el.scaleEnabled && el.scaleEnabled.checked),
       scale_port: el.scalePort ? el.scalePort.value : '',
       scale_baud_rate: Number.isFinite(scaleBaud) && scaleBaud > 0 ? scaleBaud : 9600,
@@ -227,6 +292,10 @@
       barcode_baud_rate: Number.isFinite(bcBaud) && bcBaud > 0 ? bcBaud : 9600,
       barcode_hid_vid_pid: el.barcodeHidVidPid ? el.barcodeHidVidPid.value.trim() : '',
     });
+    delete next.updater_endpoints;
+    delete next.updater_pubkey;
+    delete next.server_url_locked;
+    return next;
   }
 
   function readPrinterOverride() {
@@ -243,7 +312,14 @@
 
   function applyConfigToForm(cfg) {
     loadedConfig = Object.assign({}, cfg || {});
-    el.serverUrl.value = (cfg && cfg.server_url && String(cfg.server_url).trim()) || 'http://localhost:3000';
+    if (cfg && typeof cfg.server_url_locked === 'boolean') {
+      serverUrlLocked = cfg.server_url_locked;
+    }
+    var serverUrlVal = (cfg && cfg.server_url && String(cfg.server_url).trim()) || '';
+    el.serverUrl.value = serverUrlVal;
+    if (el.serverUrlLockedValue) {
+      el.serverUrlLockedValue.textContent = serverUrlVal || '—';
+    }
     var mode = cfg.low_spec_mode || 'auto';
     var radio = el.form.querySelector('input[name="low_spec_mode"][value="' + mode + '"]');
     if (radio) radio.checked = true;
@@ -272,7 +348,9 @@
 
     syncSwitchAria();
     setDirty(false);
+    updateServerUrlLockUi();
     updateTransportFields();
+    updateAdvancedHardwareFields();
   }
 
   function applyKioskState(kiosk) {
@@ -283,7 +361,9 @@
     el.kioskHideDecorations.checked = Boolean(kiosk.kiosk_hide_decorations);
     el.kioskShortcutGuard.checked = kiosk.kiosk_shortcut_guard !== false;
     syncSwitchAria();
-    el.btnToggleKiosk.textContent = kiosk.kiosk_mode ? 'Keluar Kiosk' : 'Aktifkan Kiosk';
+    el.btnToggleKiosk.textContent = kiosk.kiosk_mode
+      ? 'Keluar Layar Penuh'
+      : 'Aktifkan Layar Penuh';
     if (el.kioskPinStatus) {
       var pinLabel = kioskPinConfigured ? 'PIN aktif' : 'PIN belum diatur';
       el.kioskPinStatus.textContent = pinLabel;
@@ -308,7 +388,7 @@
     var spoolerOptions = [];
     var defaultOpt = document.createElement('option');
     defaultOpt.value = '';
-    defaultOpt.textContent = '(Printer Default OS)';
+    defaultOpt.textContent = '(Printer Default Komputer)';
     spoolerOptions.push(defaultOpt);
 
     spoolers.forEach(function (printer) {
@@ -435,25 +515,32 @@
   async function checkAndMaybeNavigate(serverUrl, shouldNavigate, fallbackToOfflineOnFail) {
     var invoke = getInvoke();
     if (!invoke) return;
-    setStatus('Memeriksa server ' + serverUrl + '...', 'info', 'HEALTH');
+    if (!serverUrl) {
+      setStatus('Alamat server toko belum tersedia.', 'error', '');
+      if (fallbackToOfflineOnFail) {
+        navigateToOfflinePos();
+      }
+      return;
+    }
+    setStatus('Memeriksa koneksi ke server toko...', 'info', '');
     try {
       var health = await invoke('check_server_health', { serverUrl: serverUrl });
       if (health && health.ok) {
-        setStatus(health.message || 'Server aktif.', 'ok', 'HTTP ' + health.status);
+        setStatus('Terhubung ke server toko.', 'ok', 'HTTP ' + health.status);
         if (shouldNavigate) {
           var target = serverUrl.replace(/\/+$/, '');
           window.location.replace(target);
         }
         return;
       }
-      var code = health && health.status ? 'HTTP ' + health.status : 'OFFLINE';
+      var code = health && health.status ? 'HTTP ' + health.status : '';
       setStatus((health && health.message) || 'Server belum merespons.', 'error', code);
       if (fallbackToOfflineOnFail) {
-        setStatus('Server tidak terjangkau — membuka Kasir Offline lokal...', 'info', 'OFFLINE POS');
+        setStatus('Server tidak terjangkau — membuka Kasir Offline...', 'info', '');
         navigateToOfflinePos();
       }
     } catch (err) {
-      setStatus(String(err), 'error', 'INVALID');
+      setStatus(String(err), 'error', '');
       if (fallbackToOfflineOnFail) {
         navigateToOfflinePos();
       }
@@ -730,12 +817,14 @@
     try {
       var diag = await invoke('get_log_diagnostics', { maxLines: 50 });
       if (el.logDiagMeta) {
-        var crashText =
-          diag.crash_files && diag.crash_files.length > 0
-            ? ' | Crash dumps: ' + diag.crash_files.join(', ')
-            : ' | Crash dumps: 0';
+        var issueCount = diag.crash_files ? diag.crash_files.length : 0;
         el.logDiagMeta.textContent =
-          diag.active_log_path + ' (' + diag.active_log_bytes + ' byte)' + crashText;
+          diag.active_log_path +
+          ' (' +
+          diag.active_log_bytes +
+          ' byte · catatan kendala: ' +
+          issueCount +
+          ')';
       }
       if (el.logDiagLines) {
         el.logDiagLines.textContent =
@@ -752,22 +841,22 @@
     var invoke = getInvoke();
     if (!invoke) return;
     setBusy(true);
-    el.updateStatus.textContent = 'Memeriksa pembaruan bertanda tangan...';
+    el.updateStatus.textContent = 'Memeriksa pembaruan aplikasi...';
     try {
       var res = await invoke('check_app_update');
       el.updateStatus.textContent = res.message || 'Pemeriksaan selesai.';
       if (res.update_available) {
         el.btnInstallUpdate.classList.remove('hidden');
         el.btnInstallUpdate.textContent = 'Pasang v' + (res.latest_version || 'Baru');
-        setStatus('Pembaruan v' + res.latest_version + ' tersedia.', 'ok', 'UPDATE');
+        setStatus('Pembaruan v' + res.latest_version + ' tersedia.', 'ok', '');
       } else {
         el.btnInstallUpdate.classList.add('hidden');
-        setStatus(res.message || 'Aplikasi sudah terbaru.', 'info', 'UPDATE');
+        setStatus(res.message || 'Aplikasi sudah terbaru.', 'info', '');
       }
     } catch (err) {
       var msg = 'Gagal memeriksa pembaruan: ' + String(err);
       el.updateStatus.textContent = msg;
-      setStatus(msg, 'error', 'UPDATE');
+      setStatus(msg, 'error', '');
     } finally {
       setBusy(false);
     }
@@ -777,15 +866,15 @@
     var invoke = getInvoke();
     if (!invoke) return;
     setBusy(true);
-    el.updateStatus.textContent = 'Mengunduh & memverifikasi tanda tangan pembaruan...';
+    el.updateStatus.textContent = 'Mengunduh dan memasang pembaruan...';
     try {
       var res = await invoke('install_app_update');
       el.updateStatus.textContent = res.message || 'Pembaruan terpasang.';
-      setStatus(res.message || 'Pembaruan selesai dipasang.', res.installed ? 'ok' : 'info', 'UPDATE');
+      setStatus(res.message || 'Pembaruan selesai dipasang.', res.installed ? 'ok' : 'info', '');
     } catch (err) {
       var msg = 'Gagal memasang pembaruan: ' + String(err);
       el.updateStatus.textContent = msg;
-      setStatus(msg, 'error', 'UPDATE');
+      setStatus(msg, 'error', '');
     } finally {
       setBusy(false);
     }
@@ -824,23 +913,50 @@
     });
 
     el.printerTransport.addEventListener('change', updateTransportFields);
-    el.form.addEventListener('submit', handleSave);
-    el.btnRetry.addEventListener('click', handleRetry);
-    if (el.btnTestConnection) {
-      el.btnTestConnection.addEventListener('click', async function () {
-        var url = el.serverUrl.value.trim();
-        if (!url) {
-          setStatus('Masukkan URL server toko terlebih dahulu.', 'error', 'URL');
-          el.serverUrl.focus();
-          return;
-        }
-        setBusy(true);
-        try {
-          await checkAndMaybeNavigate(url, false, false);
-        } finally {
-          setBusy(false);
+    if (el.scaleEnabled) el.scaleEnabled.addEventListener('change', updateAdvancedHardwareFields);
+    if (el.customerDisplayMode) {
+      el.customerDisplayMode.addEventListener('change', updateAdvancedHardwareFields);
+    }
+    if (el.barcodeHidMode) {
+      el.barcodeHidMode.addEventListener('change', updateAdvancedHardwareFields);
+    }
+    if (el.hardwareAdvancedDisclosure) {
+      el.hardwareAdvancedDisclosure.addEventListener('toggle', function () {
+        if (el.hardwareAdvancedDisclosure.open && !barcodeDevicesLoadedOnce) {
+          barcodeDevicesLoadedOnce = true;
+          void refreshBarcodeDevices();
         }
       });
+    }
+    if (el.logsDiagnosticsDisclosure) {
+      el.logsDiagnosticsDisclosure.addEventListener('toggle', function () {
+        if (el.logsDiagnosticsDisclosure.open && !logsLoadedOnce) {
+          logsLoadedOnce = true;
+          void refreshLogDiagnostics();
+        }
+      });
+    }
+    el.form.addEventListener('submit', handleSave);
+    el.btnRetry.addEventListener('click', handleRetry);
+    async function handleTestConnectionClick() {
+      var url = getActiveServerUrl();
+      if (!url) {
+        setStatus('Masukkan URL server toko terlebih dahulu.', 'error', '');
+        if (!serverUrlLocked && el.serverUrl) el.serverUrl.focus();
+        return;
+      }
+      setBusy(true);
+      try {
+        await checkAndMaybeNavigate(url, false, false);
+      } finally {
+        setBusy(false);
+      }
+    }
+    if (el.btnTestConnection) {
+      el.btnTestConnection.addEventListener('click', handleTestConnectionClick);
+    }
+    if (el.btnTestConnectionLocked) {
+      el.btnTestConnectionLocked.addEventListener('click', handleTestConnectionClick);
     }
     el.btnRefresh.addEventListener('click', function () {
       refreshPrinters();
@@ -921,14 +1037,12 @@
       applyProfile(profile);
       applyConfigToForm(config);
       if (kiosk) applyKioskState(kiosk);
-      await refreshPrinters(config.printer_name, config.printer_serial_port);
 
       if (!isSetupMode) {
         await checkAndMaybeNavigate(config.server_url, true, true);
       } else {
-        setStatus('Siap mengatur koneksi server, printer, kiosk, dan updater.', 'info', 'SETUP');
-        void refreshBarcodeDevices();
-        void refreshLogDiagnostics();
+        setStatus('Siap mengatur koneksi toko, printer struk, dan perangkat.', 'info', '');
+        void refreshPrinters(config.printer_name, config.printer_serial_port);
         if (config.auto_update_enabled !== false && navigator.onLine !== false) {
           void invoke('check_app_update')
             .then(function (upd) {

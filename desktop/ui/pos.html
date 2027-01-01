@@ -26,7 +26,7 @@
           <div class="header-divider" aria-hidden="true"></div>
           <div class="store-title-group">
             <h1 id="store-title">Fahinex POS</h1>
-            <span id="scope-subtitle" class="scope-subtitle">Memuat basis data lokal...</span>
+            <span id="scope-subtitle" class="scope-subtitle">Memuat data lokal...</span>
           </div>
         </div>
       </div>
@@ -39,7 +39,7 @@
           <span class="offline-label-long">Offline · Tunai</span>
         </span>
 
-        <button type="button" id="btn-open-outbox" class="header-ghost-btn" aria-label="Sinkronisasi &amp; Ringkasan Hari Ini" title="Sinkronisasi &amp; Ringkasan Hari Ini">
+        <button type="button" id="btn-open-outbox" class="header-ghost-btn" aria-label="Transaksi Tertunda &amp; Ringkasan Hari Ini" title="Transaksi Tertunda &amp; Ringkasan Hari Ini">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
             <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
@@ -102,18 +102,6 @@
               </span>
             </button>
 
-            <button type="button" id="btn-theme-system" class="utility-menu-item" role="menuitemcheckbox" aria-checked="false">
-              <span class="utility-menu-item-left">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect width="20" height="14" x="2" y="3" rx="2" />
-                  <line x1="8" x2="16" y1="21" y2="21" />
-                  <line x1="12" x2="12" y1="17" y2="21" />
-                </svg>
-                <span>Ikuti Tema Sistem</span>
-              </span>
-              <span id="theme-system-active" class="utility-menu-active-tag hidden">Aktif</span>
-            </button>
-
             <hr class="utility-menu-sep" aria-hidden="true">
 
             <button type="button" id="btn-reprint-last" class="utility-menu-item" role="menuitem">
@@ -140,15 +128,6 @@
               <kbd class="kbd">*</kbd>
             </button>
 
-            <button type="button" id="btn-kiosk-toggle" class="utility-menu-item" role="menuitem">
-              <span class="utility-menu-item-left">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
-                </svg>
-                <span id="btn-kiosk-toggle-label">Mode Kiosk</span>
-              </span>
-            </button>
-
             <hr class="utility-menu-sep" aria-hidden="true">
 
             <button type="button" id="btn-open-launcher" class="utility-menu-item" role="menuitem">
@@ -157,7 +136,7 @@
                   <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
                   <circle cx="12" cy="12" r="3" />
                 </svg>
-                <span>Pengaturan Desktop</span>
+                <span>Pengaturan Perangkat</span>
               </span>
             </button>
           </div>
@@ -205,8 +184,7 @@
     </header>
 
     <div id="no-ipc-banner" class="no-ipc-banner hidden" role="alert">
-      <span>Runtime Tauri tidak terdeteksi (NO IPC). Transaksi offline, cetak struk, dan sinkronisasi dinonaktifkan.</span>
-      <span class="badge" data-tone="error">NO IPC</span>
+      <span>Aplikasi desktop belum siap. Transaksi offline, cetak struk, dan sinkronisasi dinonaktifkan.</span>
     </div>
 
     <!-- Single-Screen Kasir Tunai Darurat -->
@@ -521,10 +499,10 @@
     </form>
   </dialog>
 
-  <!-- Outbox & Today's Local Summary Modal -->
+  <!-- Transaksi Tertunda & Ringkasan Hari Ini -->
   <dialog id="outbox-dialog" closedby="any" aria-labelledby="outbox-dialog-title">
     <div class="dialog-head">
-      <h1 id="outbox-dialog-title">Sinkronisasi &amp; Ringkasan Hari Ini</h1>
+      <h1 id="outbox-dialog-title">Transaksi Tertunda &amp; Ringkasan Hari Ini</h1>
       <button type="button" id="btn-close-outbox" class="btn">Tutup</button>
     </div>
     <div class="dialog-body">

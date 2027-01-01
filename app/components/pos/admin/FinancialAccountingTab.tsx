@@ -404,7 +404,7 @@ export default function FinancialAccountingTab() {
 
                   {/* Beban Operasional (OPEX) */}
                   <div className="py-2.5 flex justify-between items-center gap-4 border-t border-outline-variant/40">
-                    <span className="text-on-surface-variant">Biaya operasional (OPEX — listrik, sewa, gaji, dll.)</span>
+                    <span className="text-on-surface-variant">Biaya operasional (listrik, sewa, gaji, dll.)</span>
                     <span className="font-mono font-medium text-error tabular-nums shrink-0">- {formatRp(data.operating_expenses || 0)}</span>
                   </div>
                 </div>
@@ -439,7 +439,7 @@ export default function FinancialAccountingTab() {
               </div>
 
               <p className="text-xs text-on-surface-variant mt-4 leading-relaxed">
-                Sudah memperhitungkan HPP, penyusutan stok, dan pengeluaran operasional (OPEX) yang tercatat pada periode ini. {data.unknown_shrinkage_cost_count > 0 ? `Ada ${data.unknown_shrinkage_cost_count} mutasi kerugian lama tanpa catatan harga modal; nominalnya belum masuk perhitungan.` : ''}
+                Sudah memperhitungkan HPP, penyusutan stok, dan biaya operasional yang tercatat pada periode ini. {data.unknown_shrinkage_cost_count > 0 ? `Ada ${data.unknown_shrinkage_cost_count} mutasi kerugian lama tanpa catatan harga modal; nominalnya belum masuk perhitungan.` : ''}
               </p>
 
               {/* Shrinkage Details Alert if any */}

@@ -13,7 +13,11 @@ import PaymentPanel, { type PaymentMethod } from '@/components/pos/PaymentPanel'
 import { useGlobalHotkeys } from '@/lib/keyboard/useGlobalHotkeys';
 import { calculateOrderTax } from '@/lib/pos/tax';
 import { extractApiError } from '@/lib/api/client';
-import { printReceipt, type WarungReceiptData } from '@/lib/print/receipt';
+import {
+  openCashDrawerIfSupported,
+  printReceipt,
+  type WarungReceiptData,
+} from '@/lib/print/receipt';
 import {
   DEFAULT_DEVICE_PREFERENCES,
   DEVICE_PREFS_CHANGED_EVENT,
@@ -89,6 +93,7 @@ import {
   type HeldCart,
 } from '@/lib/pos/held-carts';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import WhatsAppReceiptActions from '@/components/pos/WhatsAppReceiptActions';
 import {
   DEFAULT_LOYALTY_PROGRAM,
@@ -120,6 +125,7 @@ const LowStockAlertModal = dynamic(() => import('@/components/pos/LowStockAlertM
 
 const VISIBILITY_CATALOG_REFRESH_COOLDOWN_MS = 30_000;
 const EXPIRY_ALERT_WINDOW_DAYS = 7;
+const ESC_CLEAR_CONFIRM_WINDOW_MS = 3000;
 
 function buildExpiryDismissKey(tenantId: string, outletId: string): string {
   return `pos-expiry-dismissed:${tenantId || 'default'}:${outletId || 'default'}`;
@@ -140,8 +146,12 @@ export default function PosDashboard() {
   const { environment } = useDeviceEnvironment();
   const [devicePrefs, setDevicePrefs] = useState<DevicePrintPreferences>(DEFAULT_DEVICE_PREFERENCES);
   const lastCatalogVisibilityRefreshRef = useRef<number>(0);
+  const lastEscClearAtRef = useRef<number>(0);
 
   const applyCart = useCallback((next: CartItem[]) => {
+    if (next.length === 0) {
+      lastEscClearAtRef.current = 0;
+    }
     cartRef.current = next;
     setCart(next);
     if (userIdRef.current) {
@@ -196,6 +206,8 @@ export default function PosDashboard() {
   const [offlineOutbox, setOfflineOutbox] = useState<OfflineSaleOutboxEntry[]>([]);
   const [syncingOutbox, setSyncingOutbox] = useState(false);
   const [showOutboxModal, setShowOutboxModal] = useState(false);
+  const [outboxDeleteTarget, setOutboxDeleteTarget] = useState<OfflineSaleOutboxEntry | null>(null);
+  const [deletingOutboxEntry, setDeletingOutboxEntry] = useState(false);
   const outboxSyncBusyRef = useRef(false);
   const desktopGrantPairedKeyRef = useRef('');
   const inFlightCashStatusRef = useRef<Promise<void> | null>(null);
@@ -291,6 +303,8 @@ export default function PosDashboard() {
 
   const [paying, setPaying] = useState(false);
   const [userRole, setUserRole] = useState<string>('');
+  const [aiAssistantEnabled, setAiAssistantEnabled] = useState(false);
+  const [localCupsPrintEnabled, setLocalCupsPrintEnabled] = useState(false);
   const [userId, setUserId] = useState('');
   const [tenantId, setTenantId] = useState('');
   const [outletId, setOutletId] = useState('');
@@ -511,6 +525,8 @@ export default function PosDashboard() {
             userRole: typeof data.role === 'string' ? data.role : 'cashier',
           });
           setProductCacheScope(nextTenantId, nextOutletId);
+          setAiAssistantEnabled(data.features?.ai_assistant === true);
+          setLocalCupsPrintEnabled(data.features?.local_cups_print === true);
           setUserRole(data.role);
           setUserId(data.id);
           userIdRef.current = data.id;
@@ -569,7 +585,9 @@ export default function PosDashboard() {
             })
             .catch(() => {});
         }
-        void fetchExpiringAlertItems();
+        if (isManagementRole(data.role) || data.role === 'warehouse') {
+          void fetchExpiringAlertItems();
+        }
       })
       .catch(() => setCheckingSession(false));
   }, [fetchCashStatus, fetchExpiringAlertItems, exchangeDesktopSessionGrant]);
@@ -640,7 +658,9 @@ export default function PosDashboard() {
           refreshProductCache(true),
           fetchActiveDiscounts(),
           refreshOutlets(),
-          fetchExpiringAlertItems(),
+          ...(isManagementRole(userRole) || userRole === 'warehouse'
+            ? [fetchExpiringAlertItems()]
+            : []),
         ]);
 
         const sessionRes = await fetch('/api/cashier-sessions/active', { cache: 'no-store' });
@@ -676,12 +696,13 @@ export default function PosDashboard() {
       fetchExpiringAlertItems,
       exchangeDesktopSessionGrant,
       userId,
+      userRole,
     ]
   );
 
   // Trigger non-spammy proactive expiry alert modal once per scope/session after shift is active
   useDeferredEffect(() => {
-    if (!userId || checkingSession || !activeSession) return;
+    if (!userId || (!isManagementRole(userRole) && userRole !== 'warehouse') || checkingSession || !activeSession) return;
     if (pendingQrisSale || quickAddBarcode) return;
     if (expiringItems.length === 0) return;
     const scopeKey = `${tenantId}:${outletId}`;
@@ -698,7 +719,7 @@ export default function PosDashboard() {
     expiryPromptedScopeRef.current = scopeKey;
     expiryShownThisLoadRef.current = scopeKey;
     setShowExpiryModal(true);
-  }, [userId, tenantId, outletId, checkingSession, activeSession, pendingQrisSale, quickAddBarcode, expiringItems.length]);
+  }, [userId, userRole, tenantId, outletId, checkingSession, activeSession, pendingQrisSale, quickAddBarcode, expiringItems.length]);
 
   // Proactive daily low-stock modal (Owner & Admin Toko; Warehouse handles its own view) — never stacks/chains behind ExpiryAlertModal on the same load
   useDeferredEffect(() => {
@@ -1476,12 +1497,29 @@ export default function PosDashboard() {
     await syncOfflineOutbox({ notifyEmpty: true });
   }, [reloadOfflineOutbox, syncOfflineOutbox]);
 
-  const handleDiscardOutboxEntry = useCallback(async (checkoutKey: string) => {
-    await idbDeleteOfflineSale(checkoutKey);
-    const remaining = await reloadOfflineOutbox();
-    if (remaining.length === 0) setShowOutboxModal(false);
-    showToast('Transaksi dihapus dari antrean offline.', 'info');
-  }, [reloadOfflineOutbox, showToast]);
+  const handleConfirmDiscardOutboxEntry = useCallback(async () => {
+    if (!outboxDeleteTarget || deletingOutboxEntry) return;
+    if (
+      !isManagementRole(userRole) ||
+      (outboxDeleteTarget.status !== 'conflict' && outboxDeleteTarget.status !== 'dead_letter')
+    ) {
+      setOutboxDeleteTarget(null);
+      return;
+    }
+    setDeletingOutboxEntry(true);
+    try {
+      await idbDeleteOfflineSale(outboxDeleteTarget.checkout_key);
+      const remaining = await reloadOfflineOutbox();
+      if (remaining.length === 0) setShowOutboxModal(false);
+      showToast('Transaksi dihapus dari antrean offline.', 'info');
+    } catch (err) {
+      console.error('Gagal menghapus transaksi dari antrean offline:', err);
+      showToast('Gagal menghapus transaksi dari antrean offline.', 'error');
+    } finally {
+      setDeletingOutboxEntry(false);
+      setOutboxDeleteTarget(null);
+    }
+  }, [outboxDeleteTarget, deletingOutboxEntry, userRole, reloadOfflineOutbox, showToast]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1750,7 +1788,7 @@ export default function PosDashboard() {
             try {
               await idbSaveOfflineSale(entry);
               showToast(
-                'Katalog offline belum tersinkron penuh; transaksi disimpan langsung ke antrean outbox.',
+                'Katalog offline belum tersinkron penuh; transaksi disimpan langsung ke antrean offline.',
                 'warning'
               );
             } catch (queueErr) {
@@ -1960,40 +1998,46 @@ export default function PosDashboard() {
     if (lastReceiptRef.current) {
       printReceipt(lastReceiptRef.current, effectivePrintSettings);
     } else {
-      // Mock receipt for testing thermal printer
-      printReceipt({
-        type: 'warung',
-        transaction_code: 'TEST-PRINT-9999',
-        cashier: userNameRef.current || 'System Test',
-        items: [
-          { name: 'TEST PRINTER THERMAL', qty: 1, unit_price: 15000, subtotal: 15000 },
-          { name: 'KERTAS THERMAL OK', qty: 2, unit_price: 5000, subtotal: 10000 },
-          { name: storeSettings.store_name.toUpperCase(), qty: 1, unit_price: 0, subtotal: 0 }
-        ],
-        total: 25000,
-        payment_method: 'CASH',
-        payment_received: 50000,
-        change: 25000,
-        timestamp: new Date(),
-      }, effectivePrintSettings);
+      showToast('Belum ada transaksi terakhir pada sesi ini.', 'info');
     }
-  }, [effectivePrintSettings, storeSettings.store_name]);
+  }, [effectivePrintSettings, showToast]);
 
   const handleManualKickDrawer = useCallback(() => {
-    if (effectivePrintSettings.print_mode !== 'cups') {
-      showToast('Pembuka laci kasir hanya aktif saat mode printer thermal CUPS.', 'info');
-      return;
-    }
-    fetch('/api/cash-drawer', { method: 'POST' })
-      .then(res => {
-        if (res.ok) {
+    if (isTauriDesktop()) {
+      void openCashDrawerIfSupported().then(ok => {
+        if (ok) {
           showToast('Laci kasir terbuka.', 'success');
         } else {
-          showToast('Gagal membuka laci', 'error');
+          showToast('Gagal membuka laci kasir.', 'error');
         }
-      })
-      .catch(() => showToast('Gagal koneksi ke laci', 'error'));
-  }, [effectivePrintSettings.print_mode, showToast]);
+      });
+      return;
+    }
+    if (localCupsPrintEnabled && effectivePrintSettings.print_mode === 'cups') {
+      fetch('/api/cash-drawer', { method: 'POST' })
+        .then(res => {
+          if (res.ok) {
+            showToast('Laci kasir terbuka.', 'success');
+          } else {
+            showToast('Gagal membuka laci', 'error');
+          }
+        })
+        .catch(() => showToast('Gagal koneksi ke laci', 'error'));
+      return;
+    }
+    showToast('Fitur buka laci kasir hanya tersedia di aplikasi desktop atau printer thermal lokal.', 'info');
+  }, [localCupsPrintEnabled, effectivePrintSettings.print_mode, showToast]);
+
+  const handleSkipPrintReceipt = useCallback(() => {
+    if (pendingPrintReceipt?.kickDrawerOnSkip) {
+      if (isTauriDesktop()) {
+        void openCashDrawerIfSupported();
+      } else if (localCupsPrintEnabled && effectivePrintSettings.print_mode === 'cups') {
+        fetch('/api/cash-drawer', { method: 'POST' }).catch(() => {});
+      }
+    }
+    setPendingPrintReceipt(null);
+  }, [pendingPrintReceipt, localCupsPrintEnabled, effectivePrintSettings.print_mode]);
 
   const handleF7 = useCallback(() => {
     let element: HTMLInputElement | null = null;
@@ -2068,6 +2112,21 @@ export default function PosDashboard() {
     }
   }, [cashMoveBusy, cashMoveAmountRaw, cashMoveReason, cashMoveType, showToast, fetchCashStatus, fetchCashMovements]);
 
+  const handleClearCartWithConfirm = useCallback(() => {
+    if (cartRef.current.length === 0) return;
+    const now = Date.now();
+    if (now - lastEscClearAtRef.current <= ESC_CLEAR_CONFIRM_WINDOW_MS) {
+      lastEscClearAtRef.current = 0;
+      applyCart([]);
+      showToast('Keranjang dikosongkan.', 'info');
+      return;
+    }
+    lastEscClearAtRef.current = now;
+    showToast('Tekan ESC sekali lagi untuk mengosongkan keranjang.', 'warning', {
+      durationMs: ESC_CLEAR_CONFIRM_WINDOW_MS,
+    });
+  }, [applyCart, showToast]);
+
   const handleEscape = useCallback(() => {
     if (
       typeof document !== 'undefined' &&
@@ -2094,8 +2153,8 @@ export default function PosDashboard() {
     ) {
       return;
     }
-    applyCart([]);
-  }, [isCalculatorOpen, isShortcutsOpen, isAiOpen, applyCart]);
+    handleClearCartWithConfirm();
+  }, [isCalculatorOpen, isShortcutsOpen, isAiOpen, handleClearCartWithConfirm]);
 
   useGlobalHotkeys({
     onF1:     handleF1,
@@ -2112,7 +2171,7 @@ export default function PosDashboard() {
       });
     },
     onAltC:   () => setIsCalculatorOpen(prev => !prev),
-    onF6:     () => { if (isOwnerRole(userRole)) setIsAiOpen(prev => !prev); },
+    onF6:     () => { if (aiAssistantEnabled && isOwnerRole(userRole)) setIsAiOpen(prev => !prev); },
     onF7:     handleF7,
     onF8:     () => setIsShortcutsOpen(prev => !prev),
     onF9:     () => window.dispatchEvent(new CustomEvent('hotkey-focus-payment')),
@@ -2174,13 +2233,14 @@ export default function PosDashboard() {
       }}
       onCloseSessionForLogout={handleCloseSessionForLogout}
       isAiOpen={isAiOpen}
-      onToggleAi={() => setIsAiOpen(prev => !prev)}
+      aiAssistantEnabled={aiAssistantEnabled}
+      onToggleAi={aiAssistantEnabled ? () => setIsAiOpen(prev => !prev) : undefined}
       isShortcutsOpen={isShortcutsOpen}
       onToggleShortcuts={() => setIsShortcutsOpen(prev => !prev)}
       isCalculatorOpen={isCalculatorOpen}
       onToggleCalculator={() => setIsCalculatorOpen(prev => !prev)}
       onOpenShiftHistory={() => setIsShiftHistoryOpen(true)}
-      onCancel={() => applyCart([])}
+      onCancel={handleClearCartWithConfirm}
       onRefreshData={
         mode === 'warung'
           ? () => void handleSoftRefreshKasir()
@@ -2340,7 +2400,7 @@ export default function PosDashboard() {
                     </div>
                     {(cashStatus.total_cash_opex ?? 0) > 0 && (
                       <div className="flex justify-between items-center">
-                        <span className="text-on-surface-variant">OPEX tunai laci</span>
+                        <span className="text-on-surface-variant">Biaya operasional tunai laci</span>
                         <span className="font-mono tabular-nums text-error">- Rp {(cashStatus.total_cash_opex ?? 0).toLocaleString('id-ID')}</span>
                       </div>
                     )}
@@ -2483,10 +2543,6 @@ export default function PosDashboard() {
               onAddManualItem={handleAddManualItem}
               onSavedNewProduct={handleQuickAddSaved}
               isOffline={isOffline}
-              onOpenCatalog={isManagementRole(userRole) ? () => {
-                setAdminInitialTab('products');
-                handleModeChange('admin');
-              } : undefined}
             />
           )}
 
@@ -2751,6 +2807,7 @@ export default function PosDashboard() {
           onSwitchOutlet={id => void handleSwitchOutlet(id)}
           onOutletsChanged={() => void refreshOutlets()}
           refreshSignal={adminRefreshSignal}
+          localCupsPrintEnabled={localCupsPrintEnabled}
         />
       )}
         </div>
@@ -2859,9 +2916,17 @@ export default function PosDashboard() {
         />
       )}
 
-      <AIAssistant userRole={userRole} isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+      {aiAssistantEnabled && (
+        <AIAssistant userRole={userRole} isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
+      )}
 
-      <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
+      <KeyboardShortcutsModal
+        isOpen={isShortcutsOpen}
+        onClose={() => setIsShortcutsOpen(false)}
+        aiAssistantEnabled={aiAssistantEnabled}
+        localCupsPrintEnabled={localCupsPrintEnabled}
+        desktopRuntime={desktopRuntime}
+      />
 
       <CalculatorModal isOpen={isCalculatorOpen} onClose={() => setIsCalculatorOpen(false)} />
 
@@ -2889,7 +2954,7 @@ export default function PosDashboard() {
 
       {/* Proactive Expiry Alert Popup — shown once per session when expiring/expired items exist */}
       <ExpiryAlertModal
-        open={showExpiryModal && expiringItems.length > 0}
+        open={(isManagementRole(userRole) || userRole === 'warehouse') && showExpiryModal && expiringItems.length > 0}
         items={expiringItems}
         isOwner={isManagementRole(userRole)}
         onClose={() => setShowExpiryModal(false)}
@@ -2977,11 +3042,21 @@ export default function PosDashboard() {
           <div className="flex flex-col gap-3">
             {offlineOutbox.map(entry => {
               const isConflict = entry.status === 'conflict';
+              const isDeadLetter = entry.status === 'dead_letter';
+              const isSyncing = entry.status === 'syncing';
+              const canDelete = isManagementRole(userRole) && (isConflict || isDeadLetter);
+              const statusLabel = isConflict
+                ? 'Konflik Stok / Harga'
+                : isDeadLetter
+                  ? 'Gagal Permanen'
+                  : isSyncing
+                    ? 'Sedang Sinkron'
+                    : 'Menunggu Sinkron';
               return (
                 <div
                   key={entry.checkout_key}
                   className={`p-3.5 rounded-xl border flex flex-col gap-2 ${
-                    isConflict
+                    isConflict || isDeadLetter
                       ? 'bg-error-container/30 border-error/30'
                       : 'bg-surface-dim border-outline-variant'
                   }`}
@@ -2994,12 +3069,12 @@ export default function PosDashboard() {
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[0.625rem] font-semibold border ${
-                            isConflict
+                            isConflict || isDeadLetter
                               ? 'bg-error-container text-on-error-container border-error/30'
                               : 'bg-warning-container text-on-warning-container border-warning/30'
                           }`}
                         >
-                          {isConflict ? 'Konflik Stok / Harga' : 'Menunggu Sinkron'}
+                          {statusLabel}
                         </span>
                       </div>
                       <p
@@ -3032,14 +3107,17 @@ export default function PosDashboard() {
                         <span>Coba Sinkron Ulang</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void handleDiscardOutboxEntry(entry.checkout_key)}
-                      className="px-3 py-1.5 rounded-lg bg-error-container/60 hover:bg-error-container text-on-error-container border border-error/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                      <span>Hapus dari Antrean</span>
-                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={deletingOutboxEntry}
+                        onClick={() => setOutboxDeleteTarget(entry)}
+                        className="px-3 py-1.5 rounded-lg bg-error-container/60 hover:bg-error-container text-on-error-container border border-error/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        <span>Hapus dari Antrean</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -3048,16 +3126,27 @@ export default function PosDashboard() {
         )}
       </ModalDialog>
 
+      <ConfirmDialog
+        id="offline-outbox-delete-confirm-dialog"
+        open={Boolean(outboxDeleteTarget)}
+        title="Hapus Transaksi dari Antrean Offline?"
+        description={
+          outboxDeleteTarget
+            ? `Transaksi ${outboxDeleteTarget.offline_receipt_code} sebesar Rp ${outboxDeleteTarget.receipt_snapshot.total.toLocaleString('id-ID')} akan dihapus permanen dari antrean offline perangkat ini dan tidak akan disinkronkan ke server.`
+            : ''
+        }
+        confirmLabel="Hapus Permanen"
+        tone="danger"
+        busy={deletingOutboxEntry}
+        onConfirm={handleConfirmDiscardOutboxEntry}
+        onCancel={() => setOutboxDeleteTarget(null)}
+      />
+
       {/* Post-Checkout Receipt Print & 1-Click WhatsApp Digital Receipt Modal */}
       <ModalDialog
         id="print-receipt-confirm-dialog"
         open={Boolean(pendingPrintReceipt)}
-        onClose={() => {
-          if (pendingPrintReceipt?.kickDrawerOnSkip && effectivePrintSettings.print_mode === 'cups') {
-            fetch('/api/cash-drawer', { method: 'POST' }).catch(() => {});
-          }
-          setPendingPrintReceipt(null);
-        }}
+        onClose={handleSkipPrintReceipt}
         title="Transaksi Selesai — Struk Belanja"
         subtitle={
           pendingPrintReceipt
@@ -3070,12 +3159,7 @@ export default function PosDashboard() {
           <>
             <button
               type="button"
-              onClick={() => {
-                if (pendingPrintReceipt?.kickDrawerOnSkip && effectivePrintSettings.print_mode === 'cups') {
-                  fetch('/api/cash-drawer', { method: 'POST' }).catch(() => {});
-                }
-                setPendingPrintReceipt(null);
-              }}
+              onClick={handleSkipPrintReceipt}
               className="px-4 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold cursor-pointer"
             >
               Lewati
@@ -3122,7 +3206,7 @@ export default function PosDashboard() {
             />
 
             <p className="text-[0.6875rem] text-on-surface-variant">
-              Anda dapat mengaktifkan cetak struk otomatis di Pengaturan Toko, atau mengirim ulang lewat Riwayat Shift (F10).
+              Anda dapat mengaktifkan cetak struk otomatis di Pengaturan Toko, atau mengirim ulang lewat Alat → Riwayat Transaksi, atau tekan F10 untuk cetak ulang struk terakhir.
             </p>
           </div>
         )}

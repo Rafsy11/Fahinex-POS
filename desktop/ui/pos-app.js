@@ -9,7 +9,6 @@
   var BARCODE_DEDUP_MS = 400;
   var OFFLINE_CATALOG_GRID_LIMIT = 200;
   var SERVER_PROBE_INTERVAL_MS = 30000;
-  var DELETE_CONFIRM_TIMEOUT_MS = 4000;
   var ESC_CLEAR_CONFIRM_MIN_ITEMS = 2;
   var HELD_CARTS_PREFIX = 'fahinex_offline_held_carts:';
   var LAYOUT_MODE_PREFIX = 'fahinex_offline_layout_mode:';
@@ -103,12 +102,8 @@
     btnToggleThemeLabel: document.getElementById('btn-toggle-theme-label'),
     themeIconSun: document.getElementById('theme-icon-sun'),
     themeIconMoon: document.getElementById('theme-icon-moon'),
-    btnThemeSystem: document.getElementById('btn-theme-system'),
-    themeSystemActive: document.getElementById('theme-system-active'),
     btnReprintLast: document.getElementById('btn-reprint-last'),
     btnKickDrawer: document.getElementById('btn-kick-drawer'),
-    btnKioskToggle: document.getElementById('btn-kiosk-toggle'),
-    btnKioskToggleLabel: document.getElementById('btn-kiosk-toggle-label'),
     btnOpenLauncher: document.getElementById('btn-open-launcher'),
     noIpcBanner: document.getElementById('no-ipc-banner'),
     accountMenuContainer: document.getElementById('account-menu-container'),
@@ -134,7 +129,6 @@
     searchDropdownList: document.getElementById('search-dropdown-list'),
     btnLayoutRetail: document.getElementById('btn-layout-retail'),
     btnLayoutCatalog: document.getElementById('btn-layout-catalog'),
-    panelPos: document.getElementById('panel-pos'),
     cartTableSection: document.getElementById('cart-table-section'),
     cartTableHeader: document.getElementById('cart-table-header'),
     catalogViewPanel: document.getElementById('catalog-view-panel'),
@@ -317,7 +311,6 @@
       el.btnCheckOnline,
       el.btnReprintLast,
       el.btnKickDrawer,
-      el.btnKioskToggle,
       el.btnOpenLauncher,
       el.btnReadScale,
       el.btnAccountLogout,
@@ -494,12 +487,6 @@
     }
     if (el.themeIconSun) el.themeIconSun.classList.toggle('hidden', resolved !== 'dark');
     if (el.themeIconMoon) el.themeIconMoon.classList.toggle('hidden', resolved === 'dark');
-    if (el.btnThemeSystem) {
-      el.btnThemeSystem.setAttribute('aria-checked', normalized === 'system' ? 'true' : 'false');
-    }
-    if (el.themeSystemActive) {
-      el.themeSystemActive.classList.toggle('hidden', normalized !== 'system');
-    }
   }
 
   function startClock() {
@@ -1218,15 +1205,6 @@
     el.outboxCount.textContent = String(pendingTotal);
     el.outboxCount.classList.toggle('has-pending', pendingTotal > 0 && !hasConflict);
     el.outboxCount.classList.toggle('has-conflict', hasConflict);
-
-    if (state.kioskState) {
-      var kioskLabel = state.kioskState.kiosk_mode ? 'Keluar Kiosk' : 'Mode Kiosk';
-      if (el.btnKioskToggleLabel) {
-        el.btnKioskToggleLabel.textContent = kioskLabel;
-      } else if (el.btnKioskToggle) {
-        el.btnKioskToggle.textContent = kioskLabel;
-      }
-    }
   }
 
   function getProductMonogram(name) {
@@ -2217,7 +2195,7 @@
       await refreshCatalog(el.searchInput.value);
       renderCart();
     } catch (err) {
-      showToast('Gagal memuat bootstrap offline: ' + String(err), 'error');
+      showToast('Gagal memuat data lokal: ' + String(err), 'error');
     }
   }
 
@@ -2514,6 +2492,12 @@
       items: Array.isArray(snap.items) ? snap.items : [],
       total: Number(snap.total || 0),
       discount: Number(snap.discount || 0),
+      tax_label: snap.tax_label || '',
+      tax_rate_pct: Number(snap.tax_rate_pct || 0),
+      tax_inclusive: snap.tax_inclusive !== false,
+      tax_base_amount:
+        snap.tax_base_amount != null ? Number(snap.tax_base_amount) : Number(snap.total || 0),
+      tax_amount: Number(snap.tax_amount || 0),
       payment_received: Number(snap.payment_received || snap.total || 0),
       change: Number(snap.change || 0),
       timestamp: entry.created_at || new Date().toISOString(),
@@ -2752,41 +2736,41 @@
             }
           });
           actions.appendChild(retryBtn);
-        }
 
-        var delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn btn-danger';
-        delBtn.textContent = 'Hapus';
-        var resetTimer = null;
-        delBtn.addEventListener('click', async function () {
-          if (delBtn.dataset.confirmDelete !== '1') {
-            delBtn.dataset.confirmDelete = '1';
-            delBtn.textContent = 'Yakin Hapus?';
-            delBtn.classList.add('btn-danger-confirm');
-            if (resetTimer) clearTimeout(resetTimer);
-            resetTimer = setTimeout(function () {
-              delBtn.dataset.confirmDelete = '0';
-              delBtn.textContent = 'Hapus';
-              delBtn.classList.remove('btn-danger-confirm');
-            }, DELETE_CONFIRM_TIMEOUT_MS);
-            return;
-          }
-          if (resetTimer) clearTimeout(resetTimer);
-          try {
-            await invoke('outbox_delete_sale', { checkoutKey: entry.checkout_key });
-            await refreshOutboxDialog();
-            showDialogOrToast(
-              el.outboxDialog,
-              el.outboxDialogStatus,
-              'Entri dihapus dari daftar sinkronisasi.',
-              'info'
-            );
-          } catch (err) {
-            showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, String(err), 'error');
-          }
-        });
-        actions.appendChild(delBtn);
+          var delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger';
+          delBtn.textContent = 'Hapus';
+          delBtn.addEventListener('click', async function () {
+            if (entry.status !== 'conflict' && entry.status !== 'dead_letter') return;
+            var statusText = formatOutboxStatusLabel(entry.status);
+            if (
+              typeof window.confirm === 'function' &&
+              !window.confirm(
+                'Hapus permanen transaksi ' +
+                  entry.offline_receipt_code +
+                  ' (' +
+                  statusText +
+                  ')? Data yang dihapus tidak akan masuk ke laporan cloud.'
+              )
+            ) {
+              return;
+            }
+            try {
+              await invoke('outbox_delete_sale', { checkoutKey: entry.checkout_key });
+              await refreshOutboxDialog();
+              showDialogOrToast(
+                el.outboxDialog,
+                el.outboxDialogStatus,
+                'Transaksi bermasalah dihapus dari daftar Transaksi Tertunda.',
+                'info'
+              );
+            } catch (err) {
+              showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, String(err), 'error');
+            }
+          });
+          actions.appendChild(delBtn);
+        }
 
         card.appendChild(actions);
         return card;
@@ -2794,7 +2778,7 @@
 
       el.outboxEntriesList.replaceChildren.apply(el.outboxEntriesList, cards);
     } catch (err) {
-      showToast('Gagal memuat antrean outbox: ' + String(err), 'error');
+      showToast('Gagal memuat Transaksi Tertunda: ' + String(err), 'error');
     }
   }
 
@@ -2943,7 +2927,7 @@
           : 0;
       var msg =
         'Sesi sinkron & cache katalog dibersihkan.' +
-        (remaining > 0 ? ' ' + remaining + ' transaksi antrean tetap aman di SQLite.' : '');
+        (remaining > 0 ? ' ' + remaining + ' transaksi tertunda tetap aman di perangkat ini.' : '');
       if (result && result.warning) {
         msg += ' (' + result.warning + ')';
       }
@@ -2958,38 +2942,9 @@
     }
   }
 
-  async function handleToggleKiosk() {
-    var invoke = getInvoke();
-    if (!invoke) return;
-    var currentlyEnabled = Boolean(state.kioskState && state.kioskState.kiosk_mode);
-    if (
-      currentlyEnabled &&
-      state.kioskState &&
-      state.kioskState.pin_configured &&
-      typeof window.dispatchEvent === 'function' &&
-      typeof CustomEvent === 'function'
-    ) {
-      window.dispatchEvent(new CustomEvent('fahinex-kiosk-exit-request', { detail: { action: 'kiosk' } }));
-      return;
-    }
-    try {
-      var updated = await invoke('set_kiosk_mode', {
-        enabled: !currentlyEnabled,
-        alwaysOnTop: state.kioskState ? state.kioskState.kiosk_always_on_top : null,
-        hideDecorations: state.kioskState ? state.kioskState.kiosk_hide_decorations : null,
-        shortcutGuard: state.kioskState ? state.kioskState.kiosk_shortcut_guard : null,
-      });
-      state.kioskState = updated;
-      renderHeader();
-      showToast(
-        updated.kiosk_mode
-          ? 'Mode Kiosk aktif (tekan Ctrl+Shift+K untuk keluar).'
-          : 'Mode Kiosk dimatikan.',
-        'info'
-      );
-    } catch (err) {
-      showToast('Gagal mengubah mode Kiosk: ' + String(err), 'error');
-    }
+  function getConfiguredServerUrl() {
+    var raw = state.desktopConfig && state.desktopConfig.server_url;
+    return raw ? String(raw).trim() : '';
   }
 
   async function probeServerOnlineQuietly() {
@@ -3000,8 +2955,12 @@
       renderOnlineProbeButton();
       return;
     }
-    var targetUrl =
-      (state.desktopConfig && state.desktopConfig.server_url) || 'http://localhost:3000';
+    var targetUrl = getConfiguredServerUrl();
+    if (!targetUrl) {
+      state.serverOnlineDetected = false;
+      renderOnlineProbeButton();
+      return;
+    }
     try {
       var health = await invoke('check_server_health', { serverUrl: targetUrl });
       state.serverOnlineDetected = Boolean(health && health.ok);
@@ -3022,6 +2981,7 @@
         renderOnlineProbeButton();
       });
     }
+    void probeServerOnlineQuietly();
     function scheduleNext() {
       serverProbeTimer = setTimeout(async function () {
         await probeServerOnlineQuietly();
@@ -3034,8 +2994,16 @@
   async function handleCheckServerOnline() {
     var invoke = getInvoke();
     if (!invoke) return;
-    var targetUrl =
-      (state.desktopConfig && state.desktopConfig.server_url) || 'http://localhost:3000';
+    var targetUrl = getConfiguredServerUrl();
+    if (!targetUrl) {
+      showDialogOrToast(
+        el.outboxDialog,
+        el.outboxDialogStatus,
+        'Alamat server toko belum tersedia. Buka Pengaturan Perangkat untuk memeriksa koneksi.',
+        'warning'
+      );
+      return;
+    }
     try {
       var health = await invoke('check_server_health', { serverUrl: targetUrl });
       if (health && health.ok) {
@@ -3181,12 +3149,6 @@
         setUtilityMenuOpen(false);
       });
     }
-    if (el.btnThemeSystem) {
-      el.btnThemeSystem.addEventListener('click', function () {
-        applyTheme('system', true);
-        setUtilityMenuOpen(false);
-      });
-    }
 
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('beforeunload', function (ev) {
@@ -3238,12 +3200,28 @@
         applyLayoutMode('catalog', true);
       });
     }
+    function clearActiveCartWithConfirm() {
+      if (state.cart.length === 0) return;
+      if (
+        typeof window.confirm === 'function' &&
+        !window.confirm('Kosongkan ' + state.cart.length + ' item di keranjang?')
+      ) {
+        return;
+      }
+      state.cart = [];
+      state.discount = 0;
+      if (el.inputDiscount) el.inputDiscount.value = '';
+      renderCart();
+      focusBarcodeInput();
+      var invoke = getInvoke();
+      var mode = state.desktopConfig && state.desktopConfig.customer_display_mode;
+      if (invoke && mode && mode !== 'off') {
+        void invoke('clear_customer_display').catch(function () {});
+      }
+    }
+
     if (el.btnCatalogClearCart) {
-      el.btnCatalogClearCart.addEventListener('click', function () {
-        state.cart = [];
-        state.discount = 0;
-        renderCart();
-      });
+      el.btnCatalogClearCart.addEventListener('click', clearActiveCartWithConfirm);
     }
 
     // Main search input + autocomplete dropdown
@@ -3325,15 +3303,7 @@
       el.btnHoldCart.addEventListener('click', handleHoldCurrentCart);
     }
 
-    el.btnClearCart.addEventListener('click', function () {
-      state.cart = [];
-      renderCart();
-      var invoke = getInvoke();
-      var mode = state.desktopConfig && state.desktopConfig.customer_display_mode;
-      if (invoke && mode && mode !== 'off') {
-        void invoke('clear_customer_display').catch(function () {});
-      }
-    });
+    el.btnClearCart.addEventListener('click', clearActiveCartWithConfirm);
 
     if (el.btnReadScale) {
       el.btnReadScale.addEventListener('click', function () {
@@ -3522,11 +3492,6 @@
     el.btnKickDrawer.addEventListener('click', function () {
       setUtilityMenuOpen(false);
       handleKickDrawerAction();
-    });
-
-    el.btnKioskToggle.addEventListener('click', function () {
-      setUtilityMenuOpen(false);
-      void handleToggleKiosk();
     });
 
     el.btnCheckOnline.addEventListener('click', function () {

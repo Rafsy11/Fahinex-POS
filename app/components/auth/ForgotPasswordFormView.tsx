@@ -172,7 +172,7 @@ export default function ForgotPasswordFormView() {
             Masukkan email atau username akun Anda untuk menerima tautan reset password.
           </p>
           <p className="text-xs text-on-surface-variant mt-2 rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2 leading-relaxed">
-            Akun tanpa alamat email (misalnya akun seed <code className="font-mono text-on-surface">admin</code> atau staf tanpa email) tidak dapat menerima tautan reset melalui email dan harus direset oleh Pemilik Toko atau melalui CLI administrator.
+            Akun staf tanpa email dapat direset oleh Pemilik Toko melalui menu Admin → Karyawan &amp; Akses; hubungi dukungan Fahinex jika akun Pemilik terkunci.
           </p>
 
           <form

@@ -8,9 +8,18 @@ import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 interface KeyboardShortcutsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  aiAssistantEnabled?: boolean;
+  localCupsPrintEnabled?: boolean;
+  desktopRuntime?: boolean;
 }
 
-export default function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsModalProps) {
+export default function KeyboardShortcutsModal({
+  isOpen,
+  onClose,
+  aiAssistantEnabled = false,
+  localCupsPrintEnabled = false,
+  desktopRuntime = false,
+}: KeyboardShortcutsModalProps) {
   const { settings: storeSettings } = useStoreSettings();
 
   const shortcutColumns = useMemo(() => {
@@ -24,7 +33,9 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShor
         ? [{ key: 'Alt + 4', desc: 'Pilih pembayaran Transfer / EDC' }]
         : []),
       { key: 'Alt + A', desc: 'Bayar tunai uang pas' },
-      { key: '* (Numpad)', desc: 'Buka laci kasir' },
+      ...(desktopRuntime || localCupsPrintEnabled
+        ? [{ key: '* (Numpad)', desc: 'Buka laci kasir' }]
+        : []),
     ];
 
     return [
@@ -67,13 +78,21 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShor
           items: [
             { key: 'F4', desc: 'Tampilkan / tutup detail status kas laci' },
             { key: 'Alt + C', desc: 'Buka / tutup Kalkulator POS' },
-            { key: 'F6', desc: 'Buka / tutup Asisten Velo (Khusus Pemilik)' },
+            ...(aiAssistantEnabled
+              ? [{ key: 'F6', desc: 'Buka / tutup Asisten Velo (Khusus Pemilik)' }]
+              : []),
             { key: 'F8', desc: 'Tampilkan / tutup pintasan keyboard' },
           ],
         },
       ],
     ];
-  }, [storeSettings.split_payment_enabled, storeSettings.transfer_payment_enabled]);
+  }, [
+    storeSettings.split_payment_enabled,
+    storeSettings.transfer_payment_enabled,
+    aiAssistantEnabled,
+    localCupsPrintEnabled,
+    desktopRuntime,
+  ]);
 
   return (
     <ModalDialog

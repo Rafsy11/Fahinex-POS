@@ -90,6 +90,11 @@ export async function GET(req: Request) {
       grace_days: profile.grace_days != null ? Number(profile.grace_days) : null,
     });
 
+    const features = {
+      ai_assistant: Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.AI_API_KEY?.trim()),
+      local_cups_print: process.env.ENABLE_LOCAL_CUPS_PRINT === 'true',
+    };
+
     return NextResponse.json({
       id: profile.id,
       username: profile.username,
@@ -109,6 +114,7 @@ export async function GET(req: Request) {
       usage,
       outlet_name: profile.outlet_name,
       outlets,
+      features,
     });
   } catch (err) {
     console.error('auth/me GET error:', err);
@@ -117,6 +123,10 @@ export async function GET(req: Request) {
       role: userRole,
       tenant_id: tenantContext.tenantId,
       outlet_id: tenantContext.outletId,
+      features: {
+        ai_assistant: Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.AI_API_KEY?.trim()),
+        local_cups_print: process.env.ENABLE_LOCAL_CUPS_PRINT === 'true',
+      },
     });
   }
 }

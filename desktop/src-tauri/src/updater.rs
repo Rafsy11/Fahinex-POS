@@ -23,8 +23,7 @@ pub async fn check_for_update(
             latest_version: None,
             release_notes: None,
             pub_date: None,
-            message: "Auto-updater belum dikonfigurasi (endpoint atau public key belum diisi)."
-                .to_string(),
+            message: "Pembaruan otomatis belum tersedia pada build ini.".to_string(),
         });
     };
 
@@ -76,8 +75,7 @@ pub async fn install_available_update(
             installed: false,
             version: current_version,
             restart_required: false,
-            message: "Auto-updater belum dikonfigurasi (endpoint atau public key belum diisi)."
-                .to_string(),
+            message: "Pembaruan otomatis belum tersedia pada build ini.".to_string(),
         });
     };
 

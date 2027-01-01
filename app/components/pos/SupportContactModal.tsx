@@ -21,6 +21,7 @@ export interface SupportContactModalProps {
   onClose: () => void;
   storeName: string;
   subscription?: TenantSubscriptionSummary | null;
+  initialCategory?: ReportCategory;
 }
 
 type ReportCategory = 'bug' | 'billing' | 'account' | 'feature' | 'other';
@@ -88,9 +89,10 @@ export default function SupportContactModal({
   onClose,
   storeName,
   subscription,
+  initialCategory = 'bug',
 }: SupportContactModalProps) {
   const [copiedField, setCopiedField] = useState<'email' | 'info' | null>(null);
-  const [category, setCategory] = useState<ReportCategory>('bug');
+  const [category, setCategory] = useState<ReportCategory>(initialCategory);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [contactEmail, setContactEmail] = useState('');

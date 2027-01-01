@@ -50,6 +50,7 @@ import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import type { TenantSubscriptionSummary, SubscriptionState } from '@/lib/saas/plans';
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
+import SupportContactModal from '@/components/pos/SupportContactModal';
 import { clearProductCache } from '@/lib/cache/product-cache';
 import {
   MAX_QRIS_IMAGE_DATA_LENGTH,
@@ -102,6 +103,7 @@ interface StoreSettingsTabProps {
   outletId?: string;
   onSwitchOutlet?: (outletId: string) => void;
   onOutletsChanged?: () => void;
+  localCupsPrintEnabled?: boolean;
 }
 
 const PRINT_MODE_OPTIONS: ReadonlyArray<{
@@ -121,8 +123,8 @@ const PRINT_MODE_OPTIONS: ReadonlyArray<{
   },
   {
     value: 'cups',
-    label: 'Server Thermal CUPS (Silent Print Linux)',
-    desc: 'Cetak senyap otomatis via server lokal Linux CUPS (tanpa dialog browser).',
+    label: 'Printer Thermal Lokal Server',
+    desc: 'Cetak otomatis langsung ke printer thermal yang terhubung ke server lokal toko (tanpa dialog browser).',
   },
 ];
 
@@ -146,7 +148,7 @@ const PAPER_WIDTH_OPTIONS: ReadonlyArray<{
 const PRINT_MODE_SHORT_LABEL: Record<EffectivePrintMode, string> = {
   browser: 'Browser / PDF',
   bluetooth: 'Bluetooth',
-  cups: 'CUPS',
+  cups: 'Server Lokal',
   native_desktop: 'Native Desktop',
 };
 
@@ -262,6 +264,7 @@ export default function StoreSettingsTab({
   outletId,
   onSwitchOutlet,
   onOutletsChanged,
+  localCupsPrintEnabled = false,
 }: StoreSettingsTabProps) {
   const router = useRouter();
   const { settings, loading, updateSettings } = useStoreSettings();
@@ -311,7 +314,7 @@ export default function StoreSettingsTab({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
-  const [updaterEndpointsText, setUpdaterEndpointsText] = useState('');
+  const [upgradeSupportOpen, setUpgradeSupportOpen] = useState(false);
 
   // Multi-outlet management state
   const [outlets, setOutlets] = useState<OutletSummary[]>([]);
@@ -599,7 +602,6 @@ export default function StoreSettingsTab({
         if (cancelled) return;
         setDesktopProfile(profile);
         setDesktopConfig(cfg);
-        setUpdaterEndpointsText((cfg.updater_endpoints ?? []).join('\n'));
         if (kiosk) setKioskState(kiosk);
       } catch (err) {
         if (!cancelled) {
@@ -633,10 +635,6 @@ export default function StoreSettingsTab({
     setSavingDesktopConfig(true);
     try {
       const latestConfig = await getDesktopConfig().catch(() => desktopConfig);
-      const parsedEndpoints = updaterEndpointsText
-        .split(/[\r\n,]+/)
-        .map(s => s.trim())
-        .filter(Boolean);
       const merged: DesktopConfig = {
         ...latestConfig,
         ...desktopConfig,
@@ -645,12 +643,11 @@ export default function StoreSettingsTab({
         printer_tcp_port: Math.max(1, Math.min(65535, Math.round(desktopConfig.printer_tcp_port || DEFAULT_TCP_PORT))),
         printer_serial_port: desktopConfig.printer_serial_port.trim(),
         printer_baud_rate: desktopConfig.printer_baud_rate || DEFAULT_SERIAL_BAUD_RATE,
-        updater_endpoints: parsedEndpoints,
-        updater_pubkey: (desktopConfig.updater_pubkey ?? '').trim(),
       };
+      delete merged.updater_endpoints;
+      delete merged.updater_pubkey;
       const saved = await saveDesktopConfig(merged);
       setDesktopConfig(saved);
-      setUpdaterEndpointsText((saved.updater_endpoints ?? []).join('\n'));
       onToast('Konfigurasi desktop berhasil disimpan.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi desktop.';
@@ -712,7 +709,7 @@ export default function StoreSettingsTab({
       const res = await checkAppUpdate();
       setUpdateResult(res);
       if (!res.configured) {
-        onToast(res.message || 'Auto-updater belum dikonfigurasi.', 'info');
+        onToast(res.message || 'Pembaruan otomatis belum dikonfigurasi.', 'info');
       } else if (res.update_available) {
         onToast(`Pembaruan tersedia: v${res.latest_version}.`, 'success');
       } else {
@@ -806,7 +803,7 @@ export default function StoreSettingsTab({
     try {
       await openDesktopLauncher();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal membuka pengaturan server desktop.';
+      const msg = err instanceof Error ? err.message : 'Gagal membuka pengaturan perangkat.';
       onToast(msg, 'error');
     }
   };
@@ -1820,7 +1817,7 @@ export default function StoreSettingsTab({
 
             <div className="flex flex-col gap-2" role="radiogroup" aria-label="Pilih mode printer default toko">
               <span className="text-xs font-semibold text-on-surface">Mode Printer Default Outlet</span>
-              {PRINT_MODE_OPTIONS.filter(opt => opt.value !== 'cups' || printMode === 'cups').map(opt => (
+              {PRINT_MODE_OPTIONS.filter(opt => opt.value !== 'cups' || localCupsPrintEnabled).map(opt => (
                 <label
                   key={opt.value}
                   htmlFor={`print-mode-${opt.value}`}
@@ -2043,7 +2040,7 @@ export default function StoreSettingsTab({
             </legend>
 
             <p className="text-[0.6875rem] text-on-surface-variant leading-relaxed">
-              Tersimpan otomatis hanya pada perangkat ini agar kasir PC desktop (80mm USB/CUPS) dan tablet/HP (58mm Bluetooth/Browser) dapat berjalan bersamaan.
+              Tersimpan otomatis hanya pada perangkat ini agar kasir PC desktop (80mm USB) dan tablet/HP (58mm Bluetooth/Browser) dapat berjalan bersamaan.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2063,8 +2060,8 @@ export default function StoreSettingsTab({
                   <option value="bluetooth">
                     Bluetooth Thermal{bluetoothSupported ? '' : ' (tidak didukung browser ini)'}
                   </option>
-                  {(devicePrefs.print_mode_override === 'cups' || printMode === 'cups') && (
-                    <option value="cups">Server Thermal CUPS</option>
+                  {localCupsPrintEnabled && (
+                    <option value="cups">Printer Thermal Lokal Server</option>
                   )}
                   {desktopRuntime && (
                     <option value="native_desktop">Printer Native Desktop — ESC/POS Silent</option>
@@ -2141,7 +2138,7 @@ export default function StoreSettingsTab({
                     className="min-h-[36px] px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-xs font-semibold text-on-surface inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
                   >
                     <SlidersHorizontal size={13} aria-hidden="true" />
-                    <span>Pengaturan Server Desktop</span>
+                    <span>Pengaturan Perangkat</span>
                   </button>
                 </div>
 
@@ -2457,7 +2454,7 @@ export default function StoreSettingsTab({
                           htmlFor="desktop-kiosk-shortcut-guard"
                           className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant cursor-pointer"
                         >
-                          <span className="text-xs font-medium text-on-surface">Blokir reload/DevTools (Guard)</span>
+                          <span className="text-xs font-medium text-on-surface">Blokir muat ulang halaman (Mode Kiosk)</span>
                           <input
                             id="desktop-kiosk-shortcut-guard"
                             type="checkbox"
@@ -2474,11 +2471,11 @@ export default function StoreSettingsTab({
                       </div>
                     </div>
 
-                    {/* Signed Auto-Updater Controls */}
+                    {/* App Updater Controls */}
                     <div className="flex flex-col gap-2.5 pt-3 border-t border-outline-variant">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-on-surface">
-                          Auto-Updater Bertanda Tangan
+                          Pembaruan Aplikasi
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
@@ -2493,7 +2490,7 @@ export default function StoreSettingsTab({
                             ) : (
                               <ArrowUpCircle size={13} aria-hidden="true" />
                             )}
-                            <span>Periksa Update</span>
+                            <span>Cek Pembaruan</span>
                           </button>
                           {updateResult?.update_available && (
                             <button
@@ -2533,39 +2530,6 @@ export default function StoreSettingsTab({
                         />
                       </label>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="flex flex-col gap-1">
-                          <label htmlFor="desktop-updater-endpoints" className="text-xs font-semibold text-on-surface">
-                            URL Manifest Updater (HTTPS)
-                          </label>
-                          <textarea
-                            id="desktop-updater-endpoints"
-                            rows={2}
-                            value={updaterEndpointsText}
-                            onChange={e => setUpdaterEndpointsText(e.target.value)}
-                            placeholder="https://releases.example.com/latest.json"
-                            className="bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none transition-colors resize-y"
-                          />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <label htmlFor="desktop-updater-pubkey" className="text-xs font-semibold text-on-surface">
-                            Public Key Updater (Minisign)
-                          </label>
-                          <textarea
-                            id="desktop-updater-pubkey"
-                            rows={2}
-                            value={desktopConfig.updater_pubkey ?? ''}
-                            onChange={e =>
-                              setDesktopConfig(prev =>
-                                prev ? { ...prev, updater_pubkey: e.target.value } : prev
-                              )
-                            }
-                            placeholder="Opsional (gunakan env build jika kosong)"
-                            className="bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none transition-colors resize-y"
-                          />
-                        </div>
-                      </div>
-
                       {updateResult && (
                         <p className="text-[0.6875rem] font-mono text-on-surface-variant">
                           Status: {updateResult.message}
@@ -2598,14 +2562,15 @@ export default function StoreSettingsTab({
                 return (
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {outletQuotaReached && (
-                      <a
+                      <button
                         id="btn-upgrade-plan-outlet"
-                        href="mailto:support@fahinex.com?subject=Upgrade%20Paket%20Fahinex%20POS"
-                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                        type="button"
+                        onClick={() => setUpgradeSupportOpen(true)}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <ArrowUpCircle size={14} aria-hidden="true" />
                         <span>Upgrade Paket</span>
-                      </a>
+                      </button>
                     )}
                     <button
                       id="btn-open-add-outlet"
@@ -2940,6 +2905,15 @@ export default function StoreSettingsTab({
           </div>
         </form>
       </ModalDialog>
+
+      <SupportContactModal
+        key={upgradeSupportOpen ? 'upgrade-billing-open' : 'upgrade-billing-closed'}
+        open={upgradeSupportOpen}
+        onClose={() => setUpgradeSupportOpen(false)}
+        storeName={settings.store_name}
+        subscription={subscriptionInfo}
+        initialCategory="billing"
+      />
     </section>
   );
 }

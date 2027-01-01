@@ -44,7 +44,6 @@ export default function QrisPaymentModal({
         body: JSON.stringify({ saleId: sale.id }),
       });
       if (res.ok) {
-        showToast('Pembayaran berhasil dikonfirmasi secara manual!', 'success');
         onSuccess();
       } else {
         const data = await res.json().catch(() => ({}));

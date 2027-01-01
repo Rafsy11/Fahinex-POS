@@ -949,7 +949,7 @@ export default function ReportsPage() {
                       <span className="font-mono font-medium text-error tabular-nums shrink-0">- {formatRp(netProfit.shrinkage_loss)}</span>
                     </div>
                     <div className="py-2.5 flex justify-between items-center gap-4 border-t border-outline-variant/40">
-                      <span className="text-on-surface-variant">Biaya operasional (OPEX)</span>
+                      <span className="text-on-surface-variant">Biaya operasional</span>
                       <span className="font-mono font-medium text-error tabular-nums shrink-0">- {formatRp(netProfit.operating_expenses || 0)}</span>
                     </div>
                   </div>

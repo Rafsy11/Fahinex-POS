@@ -129,7 +129,6 @@ export default function CartTable({
     qty?: number
   ) => void;
   isOffline?: boolean;
-  onOpenCatalog?: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const scanContainerRef = useRef<HTMLDivElement>(null);

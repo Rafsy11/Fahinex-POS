@@ -129,7 +129,7 @@ export function SessionsTab({ onToast }: TabProps) {
                         <span className="text-on-surface-variant block text-[0.6875rem]">Trf: Rp {Number(s.total_transfer_sales || 0).toLocaleString('id-ID')}</span>
                       </div>
                       <div>
-                        <span className="font-sans text-[0.6875rem] text-on-surface-variant block">Kas +/- &amp; OPEX</span>
+                        <span className="font-sans text-[0.6875rem] text-on-surface-variant block">Kas +/- &amp; Biaya Ops</span>
                         <span className="text-success block text-[0.6875rem]">+ Rp {Number(s.total_cash_in || 0).toLocaleString('id-ID')}</span>
                         <span className="text-error block text-[0.6875rem]">- Rp {cashOutTotal.toLocaleString('id-ID')}</span>
                       </div>

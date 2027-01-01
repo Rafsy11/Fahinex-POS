@@ -214,7 +214,7 @@ export default function OperationalExpensesTab({ onToast }: OperationalExpensesT
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-heading font-semibold tracking-tight text-on-surface">
-              Buku Pengeluaran Operasional (OPEX)
+              Buku Biaya Operasional
             </h2>
             <p className="text-xs text-on-surface-variant mt-0.5">
               Catat biaya listrik, sewa, gaji, dan operasional cabang agar Laporan Laba Rugi mencerminkan laba bersih riil.
@@ -623,7 +623,7 @@ export default function OperationalExpensesTab({ onToast }: OperationalExpensesT
         title="Hapus Catatan Pengeluaran?"
         description={
           deleteTarget
-            ? `Pengeluaran "${deleteTarget.description}" sebesar ${formatRp(deleteTarget.amount)} akan dihapus dari buku OPEX dan Laba Bersih.`
+            ? `Pengeluaran "${deleteTarget.description}" sebesar ${formatRp(deleteTarget.amount)} akan dihapus dari buku biaya operasional dan Laba Bersih.`
             : ''
         }
         confirmLabel="Hapus Catatan"

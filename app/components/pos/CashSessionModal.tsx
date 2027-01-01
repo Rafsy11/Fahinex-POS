@@ -279,7 +279,7 @@ export default function CashSessionModal({
             )}
             {closedSummary.totalCashOpex > 0 && (
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-on-surface-variant">OPEX Tunai Laci</dt>
+                <dt className="text-on-surface-variant">Biaya Operasional Tunai Laci</dt>
                 <dd className="font-mono tabular-nums text-error">
                   - Rp {closedSummary.totalCashOpex.toLocaleString('id-ID')}
                 </dd>

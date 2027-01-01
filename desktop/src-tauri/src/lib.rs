@@ -893,12 +893,22 @@ fn get_system_profile(state: State<'_, AppState>) -> Result<SystemProfile, Strin
     Ok(profile)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct DesktopConfigResponse {
+    #[serde(flatten)]
+    config: DesktopConfig,
+    server_url_locked: bool,
+}
+
 #[tauri::command]
-fn get_desktop_config(state: State<'_, AppState>) -> Result<DesktopConfig, String> {
+fn get_desktop_config(state: State<'_, AppState>) -> Result<DesktopConfigResponse, String> {
     state
         .config
         .lock()
-        .map(|cfg| cfg.clone())
+        .map(|cfg| DesktopConfigResponse {
+            config: cfg.clone(),
+            server_url_locked: config::is_server_url_locked(),
+        })
         .map_err(|_| "Gagal mengunci state konfigurasi desktop.".to_string())
 }
 
@@ -930,6 +940,9 @@ fn save_desktop_config(
         // Only the bundled local launcher may repoint server_url or OS autostart.
         sanitized.server_url = prev_cfg.server_url.clone();
         sanitized.autostart_enabled = prev_cfg.autostart_enabled;
+    }
+    if let Some(locked) = config::compiled_saas_server_url() {
+        sanitized.server_url = locked;
     }
 
     if is_kiosk_lock_weakened(&prev_cfg, &sanitized)
@@ -2006,14 +2019,14 @@ fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let kiosk_item = MenuItem::with_id(
         app,
         TRAY_KIOSK_ID,
-        "Toggle Mode Kiosk / Layar Penuh",
+        "Layar Penuh Kasir",
         true,
         None::<&str>,
     )?;
     let settings_item = MenuItem::with_id(
         app,
         TRAY_SETTINGS_ID,
-        "Pengaturan Server Desktop",
+        "Pengaturan Perangkat",
         true,
         None::<&str>,
     )?;
@@ -2354,7 +2367,8 @@ pub fn run() {
                     .map(|cfg| {
                         (
                             kiosk::is_guard_active(&cfg),
-                            cfg.barcode_hid_mode == BarcodeCaptureMode::RawHid,
+                            cfg.barcode_hid_mode == BarcodeCaptureMode::RawHid
+                                && !cfg.barcode_hid_vid_pid.trim().is_empty(),
                         )
                     })
                     .unwrap_or((false, false));
