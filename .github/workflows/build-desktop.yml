@@ -25,7 +25,7 @@ jobs:
             os: macos-latest
             target: universal-apple-darwin
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - platform: linux-x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -265,7 +265,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: build-desktop
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    if: always() && startsWith(github.ref, 'refs/tags/desktop-v') && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -291,6 +291,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -Eeuo pipefail
+          if ! find release-artifacts -path '*/fahinex-desktop-windows-x64/*' -name '*-setup.exe' | grep -q .; then
+            echo "Artifact Windows x64 wajib tidak ditemukan; publish release dibatalkan." >&2
+            exit 1
+          fi
+          if ! find release-artifacts -path '*/fahinex-desktop-macos-universal/*' \( -name '*.dmg' -o -name '*.app.tar.gz' \) | grep -q .; then
+            echo "::warning::Artifact macOS Universal belum tersedia pada run ini; melanjutkan rilis Windows/Linux."
+          fi
+
           VERSION="${TAG#desktop-v}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
