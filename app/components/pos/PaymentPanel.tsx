@@ -8,7 +8,9 @@ import ModalDialog from '@/components/ui/ModalDialog';
 import LoyaltyCustomerPicker from '@/components/pos/LoyaltyCustomerPicker';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { formatTaxRateLabel, type OrderTaxResult } from '@/lib/pos/tax';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import type { LoyaltyCustomerRecord, LoyaltyProgramConfig } from '@/lib/loyalty/whatsapp-receipt';
+import type { MemberBenefitRecord, MemberBenefitsEffect } from '@/lib/loyalty/benefits';
 
 export type PaymentMethod = 'CASH' | 'QRIS' | 'TRANSFER' | 'SPLIT';
 
@@ -27,6 +29,13 @@ type PaymentPanelProps = {
   redeemLoyaltyReward?: boolean;
   onRedeemLoyaltyRewardChange?: (redeem: boolean) => void;
   loyaltyRewardDiscount?: number;
+  stampRewardDiscount?: number;
+  activeMemberBenefits?: MemberBenefitRecord[];
+  redeemCashback?: boolean;
+  onRedeemCashbackChange?: (redeem: boolean) => void;
+  selectedFreeBenefitIds?: string[];
+  onToggleFreeBenefit?: (benefitId: string) => void;
+  memberBenefitSummary?: MemberBenefitsEffect | null;
   taxSummary?: OrderTaxResult;
   onToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
   isMobileDrawer?: boolean;
@@ -65,6 +74,13 @@ export default function PaymentPanel({
   redeemLoyaltyReward = false,
   onRedeemLoyaltyRewardChange,
   loyaltyRewardDiscount = 0,
+  stampRewardDiscount,
+  activeMemberBenefits = [],
+  redeemCashback = false,
+  onRedeemCashbackChange,
+  selectedFreeBenefitIds = [],
+  onToggleFreeBenefit,
+  memberBenefitSummary = null,
   taxSummary,
   onToast,
   isMobileDrawer,
@@ -105,8 +121,15 @@ export default function PaymentPanel({
   }, [discount]);
 
   const handleDiscountInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value.replace(/[^0-9]/g, '');
-    const val = Number(raw) || 0;
+    const res = sanitizeNumericFieldInput(e.target.value, {
+      kind: 'currency',
+      previousValue: discount > 0 ? String(discount) : '',
+    });
+    if (res.warning) {
+      onToast?.(res.warning, 'info');
+      return;
+    }
+    const val = Number(res.digits) || 0;
     const clampedVal = Math.min(warungTotal, val);
     onDiscountChange(clampedVal);
   };
@@ -297,12 +320,44 @@ export default function PaymentPanel({
               <span className="font-mono font-semibold text-error">- Rp {discount.toLocaleString('id-ID')}</span>
             </div>
           )}
-          {loyaltyRewardDiscount > 0 && (
-            <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
-              <span className="text-success font-medium">Reward stempel</span>
-              <span className="font-mono font-semibold text-success">- Rp {loyaltyRewardDiscount.toLocaleString('id-ID')}</span>
-            </div>
-          )}
+          {(() => {
+            const memberDisc = memberBenefitSummary?.memberDiscountAmount ?? 0;
+            const cbRedeemed = memberBenefitSummary?.cashbackRedeemed ?? 0;
+            const effectiveStampDisc =
+              stampRewardDiscount !== undefined
+                ? stampRewardDiscount
+                : Math.max(0, loyaltyRewardDiscount - memberDisc - cbRedeemed);
+            return (
+              <>
+                {effectiveStampDisc > 0 && (
+                  <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
+                    <span className="text-success font-medium">Reward stempel</span>
+                    <span className="font-mono font-semibold text-success">- Rp {effectiveStampDisc.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+                {memberDisc > 0 && (
+                  <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
+                    <span className="text-primary font-medium">Diskon member</span>
+                    <span className="font-mono font-semibold text-primary">- Rp {memberDisc.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+                {cbRedeemed > 0 && (
+                  <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
+                    <span className="text-success font-medium">Pakai cashback</span>
+                    <span className="font-mono font-semibold text-success">- Rp {cbRedeemed.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+                {(memberBenefitSummary?.freeItems.length ?? 0) > 0 && (
+                  <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1 gap-2">
+                    <span className="text-success font-medium truncate">
+                      Gratis: {memberBenefitSummary!.freeItems.map(fi => `${fi.qty}x ${fi.product_name}`).join(', ')}
+                    </span>
+                    <span className="font-mono font-semibold text-success shrink-0">Rp 0</span>
+                  </div>
+                )}
+              </>
+            );
+          })()}
           {taxSummary?.taxEnabled && taxSummary.taxAmount > 0 && (
             <div className="flex justify-between items-center text-xs border-b border-outline-variant/30 pb-1">
               <span className="text-on-surface-variant font-medium">
@@ -322,7 +377,7 @@ export default function PaymentPanel({
           </div>
         </section>
 
-        {/* ── Loyalty Stamp Member Picker (Optional, Non-Blocking) ─────────── */}
+        {/* ── Loyalty Stamp & Member Benefits Picker (Optional, Non-Blocking) ─── */}
         {loyaltyProgram && onSelectCustomer && onRedeemLoyaltyRewardChange && (
           <LoyaltyCustomerPicker
             program={loyaltyProgram}
@@ -331,6 +386,12 @@ export default function PaymentPanel({
             redeemReward={redeemLoyaltyReward}
             onRedeemRewardChange={onRedeemLoyaltyRewardChange}
             netBeforeReward={Math.max(0, warungTotal - discount)}
+            activeMemberBenefits={activeMemberBenefits}
+            redeemCashback={redeemCashback}
+            onRedeemCashbackChange={onRedeemCashbackChange}
+            selectedFreeBenefitIds={selectedFreeBenefitIds}
+            onToggleFreeBenefit={onToggleFreeBenefit}
+            memberBenefitSummary={memberBenefitSummary}
             isOffline={isOffline}
             onToast={onToast}
           />
@@ -516,8 +577,15 @@ export default function PaymentPanel({
                   data-received-input="true"
                   value={qrisReceived ? qrisReceived.toLocaleString('id-ID') : ''}
                   onChange={e => {
-                    const raw = e.target.value.replace(/[^0-9]/g, '');
-                    setQrisReceived(Number(raw) || 0);
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'currency',
+                      previousValue: qrisReceived > 0 ? String(qrisReceived) : '',
+                    });
+                    if (res.warning) {
+                      onToast?.(res.warning, 'info');
+                      return;
+                    }
+                    setQrisReceived(Number(res.digits) || 0);
                   }}
                   placeholder={grandTotal.toLocaleString('id-ID')}
                   className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-1.5 pl-8 pr-3 text-on-surface font-mono font-bold text-xs focus:border-primary focus:outline-none transition-colors"
@@ -603,8 +671,15 @@ export default function PaymentPanel({
                 inputMode="numeric"
                 enterKeyHint="done"
                 onChange={e => {
-                  const raw = e.target.value.replace(/[^0-9]/g, '');
-                  setReceived(Number(raw) || 0);
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: 'currency',
+                    previousValue: received > 0 ? String(received) : '',
+                  });
+                  if (res.warning) {
+                    onToast?.(res.warning, 'info');
+                    return;
+                  }
+                  setReceived(Number(res.digits) || 0);
                 }}
                 placeholder="0"
                 className="w-full bg-surface-dim border border-outline-variant rounded-lg py-1 pl-8 pr-3 text-on-surface font-mono font-semibold text-xs focus:border-primary focus:outline-none transition-colors"
@@ -679,8 +754,15 @@ export default function PaymentPanel({
                   aria-label="Nominal tunai gabungan"
                   value={splitCashAmount ? splitCashAmount.toLocaleString('id-ID') : ''}
                   onChange={e => {
-                    const raw = e.target.value.replace(/[^0-9]/g, '');
-                    const val = Number(raw) || 0;
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'currency',
+                      previousValue: splitCashAmount > 0 ? String(splitCashAmount) : '',
+                    });
+                    if (res.warning) {
+                      onToast?.(res.warning, 'info');
+                      return;
+                    }
+                    const val = Number(res.digits) || 0;
                     const clampedVal = Math.min(grandTotal, val);
                     setSplitCashAmount(clampedVal);
                     setSplitQrisAmount(Math.max(0, grandTotal - clampedVal));

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Award, Gift, Loader2, RefreshCw, Search, UserPlus, X } from 'lucide-react';
+import { AlertCircle, Award, Banknote, Gift, Loader2, RefreshCw, Search, UserPlus, X } from 'lucide-react';
 import {
   computeLoyaltySaleEffect,
   formatPhoneDisplay,
@@ -9,6 +9,10 @@ import {
   type LoyaltyCustomerRecord,
   type LoyaltyProgramConfig,
 } from '@/lib/loyalty/whatsapp-receipt';
+import type {
+  MemberBenefitRecord,
+  MemberBenefitsEffect,
+} from '@/lib/loyalty/benefits';
 
 interface LoyaltyCustomerPickerProps {
   program: LoyaltyProgramConfig;
@@ -17,6 +21,12 @@ interface LoyaltyCustomerPickerProps {
   redeemReward: boolean;
   onRedeemRewardChange: (redeem: boolean) => void;
   netBeforeReward: number;
+  activeMemberBenefits?: MemberBenefitRecord[];
+  redeemCashback?: boolean;
+  onRedeemCashbackChange?: (redeem: boolean) => void;
+  selectedFreeBenefitIds?: string[];
+  onToggleFreeBenefit?: (benefitId: string) => void;
+  memberBenefitSummary?: MemberBenefitsEffect | null;
   isOffline?: boolean;
   onToast?: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
@@ -46,6 +56,12 @@ export default function LoyaltyCustomerPicker({
   redeemReward,
   onRedeemRewardChange,
   netBeforeReward,
+  activeMemberBenefits = [],
+  redeemCashback = false,
+  onRedeemCashbackChange,
+  selectedFreeBenefitIds = [],
+  onToggleFreeBenefit,
+  memberBenefitSummary = null,
   isOffline = false,
   onToast,
 }: LoyaltyCustomerPickerProps) {
@@ -216,11 +232,11 @@ export default function LoyaltyCustomerPicker({
           </button>
         </div>
 
-        {/* Visual Stamp Strip */}
+        {/* Visual Stamp Strip + Explicit Progress Feedback (`QA-05`) */}
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
             <span className="font-mono font-semibold text-on-surface tabular-nums">
-              {current}/{target} stempel
+              {current}/{target} → {evaluation.nextStampBalance}/{target} stempel
               {evaluation.stampsEarned > 0 && (
                 <span className="text-success ml-1">(+{evaluation.stampsEarned})</span>
               )}
@@ -231,6 +247,19 @@ export default function LoyaltyCustomerPicker({
               </span>
             )}
           </div>
+
+          {evaluation.stampsEarned > 0 && !redeemReward && (
+            <p className="text-[0.6875rem] font-medium text-success leading-snug">
+              {evaluation.nextStampBalance >= target
+                ? `Target ${target} stempel tercapai setelah transaksi ini! Hadiah Rp ${program.reward_discount_amount.toLocaleString('id-ID')} siap ditukar.`
+                : `Stempel bertambah +${evaluation.stampsEarned} saat pembayaran selesai (${current}/${target} → ${evaluation.nextStampBalance}/${target}).`}
+            </p>
+          )}
+          {redeemReward && (
+            <p className="text-[0.6875rem] font-medium text-success leading-snug">
+              Penukaran aktif: sisa {evaluation.nextStampBalance}/{target} stempel setelah transaksi.
+            </p>
+          )}
 
           {showDots ? (
             <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${target}, minmax(0, 1fr))` }} aria-hidden="true">
@@ -285,6 +314,110 @@ export default function LoyaltyCustomerPicker({
               {redeemReward ? 'Aktif' : 'Tukar'}
             </span>
           </button>
+        )}
+
+        {/* Member Benefits Summary: Member Discount, Cashback Balance/Earn & Free Items (`QA-05`) */}
+        {memberBenefitSummary?.appliedDiscountBenefit && memberBenefitSummary.memberDiscountAmount > 0 && (
+          <div className="rounded-lg px-2.5 py-1.5 border border-primary/30 bg-primary-container/50 text-[0.6875rem] flex items-center justify-between gap-2">
+            <span className="font-medium text-on-surface truncate" title={memberBenefitSummary.appliedDiscountBenefit.name}>
+              Diskon member: {memberBenefitSummary.appliedDiscountBenefit.name}
+            </span>
+            <span className="font-mono font-bold text-primary shrink-0 tabular-nums">
+              -Rp {memberBenefitSummary.memberDiscountAmount.toLocaleString('id-ID')}
+            </span>
+          </div>
+        )}
+
+        {((selectedCustomer.cashback_balance ?? 0) > 0 || (memberBenefitSummary?.cashbackEarned ?? 0) > 0) && (
+          <div className="flex flex-col gap-1.5 rounded-lg border border-outline-variant bg-surface-container-low p-2">
+            <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
+              <span className="inline-flex items-center gap-1 text-on-surface-variant font-medium">
+                <Banknote size={12} aria-hidden="true" />
+                <span>Saldo cashback</span>
+              </span>
+              <span className="font-mono font-bold text-on-surface tabular-nums">
+                Rp {Math.round(selectedCustomer.cashback_balance ?? 0).toLocaleString('id-ID')}
+              </span>
+            </div>
+            {(selectedCustomer.cashback_balance ?? 0) > 0 && onRedeemCashbackChange && (
+              <button
+                type="button"
+                aria-pressed={redeemCashback}
+                onClick={() => onRedeemCashbackChange(!redeemCashback)}
+                className={`w-full rounded-md px-2 py-1 border text-[0.6875rem] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  redeemCashback
+                    ? 'bg-success-container text-on-success-container border-success/40'
+                    : 'bg-surface-dim hover:bg-surface-container-high text-on-surface border-outline-variant'
+                }`}
+              >
+                <span>
+                  {redeemCashback
+                    ? `Cashback dipakai (-Rp ${(memberBenefitSummary?.cashbackRedeemed ?? 0).toLocaleString('id-ID')})`
+                    : 'Pakai saldo cashback'}
+                </span>
+                <span className="font-mono shrink-0">{redeemCashback ? 'Aktif' : 'Pakai'}</span>
+              </button>
+            )}
+            {(memberBenefitSummary?.cashbackEarned ?? 0) > 0 && (
+              <span className="text-[0.6875rem] font-medium text-success font-mono tabular-nums">
+                +Rp {memberBenefitSummary!.cashbackEarned.toLocaleString('id-ID')} cashback didapat
+              </span>
+            )}
+          </div>
+        )}
+
+        {activeMemberBenefits.filter(b => b.benefit_type === 'free_item' && b.free_product_id).length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {activeMemberBenefits
+              .filter(b => b.benefit_type === 'free_item' && b.free_product_id)
+              .map(b => {
+                const afterMemberAndCashback = Math.max(
+                  0,
+                  netBeforeReward -
+                    evaluation.rewardDiscount -
+                    (memberBenefitSummary?.memberDiscountAmount ?? 0) -
+                    (memberBenefitSummary?.cashbackRedeemed ?? 0)
+                );
+                const meetsMin = afterMemberAndCashback >= Number(b.min_purchase_amount || 0);
+                const isAuto = b.stamps_cost === 0;
+                const selected = isAuto ? meetsMin : selectedFreeBenefitIds.includes(b.id);
+                const canAffordStamps = evaluation.nextStampBalance >= b.stamps_cost;
+                const disabled = !meetsMin || (!isAuto && !selected && !canAffordStamps);
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    disabled={isAuto || disabled || !onToggleFreeBenefit}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      if (!isAuto && onToggleFreeBenefit) onToggleFreeBenefit(b.id);
+                    }}
+                    className={`text-[0.6875rem] font-medium px-2 py-1 rounded-md border inline-flex items-center gap-1 leading-snug ${
+                      selected
+                        ? 'bg-success-container text-on-success-container border-success/40'
+                        : disabled
+                        ? 'bg-surface-container-low border-outline-variant text-on-surface-variant/50 cursor-not-allowed'
+                        : 'bg-surface-container-low hover:bg-surface-container-high border-outline-variant text-on-surface cursor-pointer'
+                    }`}
+                    title={
+                      !meetsMin
+                        ? `Min. belanja Rp ${Math.round(b.min_purchase_amount || 0).toLocaleString('id-ID')}`
+                        : isAuto
+                        ? 'Bonus otomatis untuk member'
+                        : `Tukar ${b.stamps_cost} stempel`
+                    }
+                  >
+                    <Gift size={11} className="shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-[12rem]">
+                      Gratis {b.free_qty}x {b.free_product_name || b.name}
+                    </span>
+                    <span className="font-mono shrink-0">
+                      {isAuto ? 'Auto' : `${b.stamps_cost}st`}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
         )}
       </div>
     );

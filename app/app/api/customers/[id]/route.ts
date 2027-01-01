@@ -45,7 +45,10 @@ export async function GET(
   try {
     const result = await withTenantRead(tenantContext, async client => {
       const custRes = await client.query(
-        `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps, total_visits, last_visit_at, created_at
+        `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps,
+                COALESCE(cashback_balance, 0)::float AS cashback_balance,
+                COALESCE(lifetime_cashback, 0)::float AS lifetime_cashback,
+                total_visits, last_visit_at, created_at
          FROM warung.customers
          WHERE id = $1 AND is_active = true
          LIMIT 1`,
@@ -66,9 +69,26 @@ export async function GET(
         [id, LEDGER_LIMIT]
       );
 
+      const cashbackLedgerRes = await client.query(
+        `SELECT l.id, l.sale_id, l.entry_type,
+                l.amount_delta::float AS amount_delta,
+                l.balance_after::float AS balance_after,
+                l.note, l.created_at,
+                COALESCE(u.full_name, u.username, 'Sistem') AS actor_name,
+                s.transaction_code
+         FROM warung.loyalty_cashback_ledger l
+         LEFT JOIN core.users u ON u.id = l.created_by
+         LEFT JOIN warung.sales s ON s.id = l.sale_id
+         WHERE l.customer_id = $1
+         ORDER BY l.created_at DESC, l.id DESC
+         LIMIT $2`,
+        [id, LEDGER_LIMIT]
+      );
+
       return {
         customer: custRes.rows[0],
         ledger: ledgerRes.rows,
+        cashbackLedger: cashbackLedgerRes.rows,
       };
     });
 
@@ -81,11 +101,18 @@ export async function GET(
         ...result.customer,
         stamp_balance: Number(result.customer.stamp_balance || 0),
         lifetime_stamps: Number(result.customer.lifetime_stamps || 0),
+        cashback_balance: Number(result.customer.cashback_balance || 0),
+        lifetime_cashback: Number(result.customer.lifetime_cashback || 0),
         total_visits: Number(result.customer.total_visits || 0),
       },
       ledger: result.ledger.map(r => ({
         ...r,
         stamps_delta: Number(r.stamps_delta || 0),
+        balance_after: Number(r.balance_after || 0),
+      })),
+      cashback_ledger: result.cashbackLedger.map(r => ({
+        ...r,
+        amount_delta: Number(r.amount_delta || 0),
         balance_after: Number(r.balance_after || 0),
       })),
     });

@@ -43,6 +43,10 @@ export interface WarungReceiptData {
   loyalty_stamps_redeemed?: number;
   loyalty_stamp_balance?: number;
   loyalty_stamps_target?: number;
+  loyalty_cashback_earned?: number;
+  loyalty_cashback_redeemed?: number;
+  loyalty_cashback_balance?: number;
+  loyalty_member_discount?: number;
   tax_label?: string;
   tax_rate_pct?: number;
   tax_inclusive?: boolean;
@@ -164,10 +168,17 @@ export function buildPrintableReceiptHtml(
       ? `<div class="row"><span>Member</span><span class="meta-val">${escapeHtml(data.customer_name)}</span></div>`
       : '';
 
+    const earnedStamps = Number(data.loyalty_stamps_earned || 0);
+    const stampLabel = earnedStamps > 0 ? `+${earnedStamps} (${data.loyalty_stamp_balance}/${data.loyalty_stamps_target})` : `${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}`;
+    const cashbackLine =
+      Number(data.loyalty_cashback_earned || 0) > 0
+        ? `<div class="row"><span>Cashback Didapat</span><span class="bold">+${fmtRp(Number(data.loyalty_cashback_earned))}</span></div>` +
+          `<div class="row"><span>Saldo Cashback</span><span>${fmtRp(Number(data.loyalty_cashback_balance || 0))}</span></div>`
+        : '';
     const loyaltyFooterHtml =
       typeof data.loyalty_stamp_balance === 'number' && typeof data.loyalty_stamps_target === 'number'
-        ? `<hr /><div class="row"><span>Stempel Member</span><span class="bold">${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}</span></div>`
-        : '';
+        ? `<hr /><div class="row"><span>Stempel Member</span><span class="bold">${stampLabel}</span></div>${cashbackLine}`
+        : cashbackLine ? `<hr />${cashbackLine}` : '';
 
     bodyRows = `
       ${offlineBannerHtml}

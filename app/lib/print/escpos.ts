@@ -144,7 +144,15 @@ export function generateEscPosCommands(
   if (data.customer_name) {
     text += padLine('Member', stripControlBytes(data.customer_name, Math.max(10, width - 8)), width) + '\n';
     if (typeof data.loyalty_stamp_balance === 'number' && typeof data.loyalty_stamps_target === 'number') {
-      text += padLine('Stempel', `${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}`, width) + '\n';
+      const earned = Number(data.loyalty_stamps_earned || 0);
+      const stampText = earned > 0
+        ? `+${earned} (${data.loyalty_stamp_balance}/${data.loyalty_stamps_target})`
+        : `${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}`;
+      text += padLine('Stempel', stampText, width) + '\n';
+    }
+    if (Number(data.loyalty_cashback_earned || 0) > 0) {
+      text += padLine('Cashback', `+${formatRp(Number(data.loyalty_cashback_earned))}`, width) + '\n';
+      text += padLine('Saldo CB', formatRp(Number(data.loyalty_cashback_balance || 0)), width) + '\n';
     }
   }
 

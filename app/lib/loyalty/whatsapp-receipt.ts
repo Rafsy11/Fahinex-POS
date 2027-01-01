@@ -37,6 +37,8 @@ export interface LoyaltyCustomerRecord {
   phone_normalized: string | null;
   stamp_balance: number;
   lifetime_stamps: number;
+  cashback_balance?: number;
+  lifetime_cashback?: number;
   total_visits: number;
   last_visit_at: string | null;
   created_at?: string;
@@ -292,12 +294,17 @@ export function buildWhatsAppReceiptText(
     const bal = receipt.loyalty_stamp_balance;
     const target = receipt.loyalty_stamps_target;
     const remaining = Math.max(0, target - bal);
+    const earned = Number(receipt.loyalty_stamps_earned || 0);
+    const earnedLabel = earned > 0 ? `+${earned} stempel! Total: ` : '';
     lines.push('------------------------');
     if (remaining === 0) {
-      lines.push(`Stempel Member: *${bal}/${target}* — Siap tukar hadiah di kunjungan berikutnya!`);
+      lines.push(`Stempel Member: ${earnedLabel}*${bal}/${target}* — Siap tukar hadiah!`);
     } else {
-      lines.push(`Stempel Member: *${bal}/${target}* (${remaining} lagi dapat hadiah)`);
+      lines.push(`Stempel Member: ${earnedLabel}*${bal}/${target}* (${remaining} lagi dapat hadiah)`);
     }
+  }
+  if (Number(receipt.loyalty_cashback_earned || 0) > 0) {
+    lines.push(`Cashback didapat: +${fmtIdr(Number(receipt.loyalty_cashback_earned))} (Saldo: ${fmtIdr(Number(receipt.loyalty_cashback_balance || 0))})`);
   }
 
   const footer = store?.receipt_footer?.trim();

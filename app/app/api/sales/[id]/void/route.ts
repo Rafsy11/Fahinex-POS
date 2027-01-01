@@ -7,6 +7,7 @@ import { isManagementRole, POS_OPERATOR_ROLES, requireAuth, requireRole } from '
 import { enforceRateLimit, getRateLimitActor, rateLimiter } from '@/lib/rate-limiter';
 import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { apiError, parseUuidParam, schemaNotReadyResponse } from '@/lib/api/response';
+import { restoreSaleBatches } from '@/lib/products/batches';
 
 const VOID_AUTH_MAX_ATTEMPTS = 5;
 const VOID_AUTH_WINDOW_MS = 5 * 60 * 1000;
@@ -162,9 +163,13 @@ export async function POST(
       customer_id: string | null;
       loyalty_stamps_earned: string | number | null;
       loyalty_stamps_redeemed: string | number | null;
+      loyalty_cashback_earned: string | number | null;
+      loyalty_cashback_redeemed: string | number | null;
     }>(
       `SELECT id, transaction_code, status, payment_method, total_amount, split_cash_amount,
-              session_id, customer_id, loyalty_stamps_earned, loyalty_stamps_redeemed
+              session_id, customer_id, loyalty_stamps_earned, loyalty_stamps_redeemed,
+              COALESCE(loyalty_cashback_earned, 0)::float AS loyalty_cashback_earned,
+              COALESCE(loyalty_cashback_redeemed, 0)::float AS loyalty_cashback_redeemed
        FROM warung.sales
        WHERE id = $1
        FOR UPDATE`,
@@ -251,14 +256,22 @@ export async function POST(
          SELECT unnest($1::uuid[]), 'void_return', unnest($2::numeric[]), $3, $4, $5`,
         [prodIds, qtys, saleId, `Void/Retur ${sale.transaction_code}: ${reason}`, authorizedById]
       );
+      await restoreSaleBatches(client, { saleId });
     }
 
-    // 3. Reverse loyalty stamps & visit count atomically if the sale was attached to a member
+    // 3. Reverse loyalty stamps, cashback & visit count atomically if the sale was attached to a member
     const earnedStamps = Number(sale.loyalty_stamps_earned || 0);
     const redeemedStamps = Number(sale.loyalty_stamps_redeemed || 0);
+    const earnedCashback = Number((sale as { loyalty_cashback_earned?: unknown }).loyalty_cashback_earned || 0);
+    const redeemedCashback = Number((sale as { loyalty_cashback_redeemed?: unknown }).loyalty_cashback_redeemed || 0);
     if (sale.customer_id) {
-      const custRes = await client.query<{ id: string; stamp_balance: string | number }>(
-        'SELECT id, stamp_balance FROM warung.customers WHERE id = $1 FOR UPDATE',
+      const custRes = await client.query<{
+        id: string;
+        stamp_balance: string | number;
+        cashback_balance: string | number;
+      }>(
+        `SELECT id, stamp_balance, COALESCE(cashback_balance, 0)::float AS cashback_balance
+         FROM warung.customers WHERE id = $1 FOR UPDATE`,
         [sale.customer_id]
       );
       if (custRes.rows.length > 0) {
@@ -266,14 +279,20 @@ export async function POST(
         const reversalDelta = redeemedStamps - earnedStamps;
         const nextBalance = Math.max(0, currentBalance + reversalDelta);
 
+        const curCashback = Number(custRes.rows[0].cashback_balance || 0);
+        const cashbackDelta = redeemedCashback - earnedCashback;
+        const nextCashback = Math.max(0, Math.round((curCashback + cashbackDelta) * 100) / 100);
+
         await client.query(
           `UPDATE warung.customers
            SET stamp_balance = $1,
                lifetime_stamps = GREATEST(0, lifetime_stamps - $2),
+               cashback_balance = $4,
+               lifetime_cashback = GREATEST(0, lifetime_cashback - $5),
                total_visits = GREATEST(0, total_visits - 1),
                updated_at = now()
            WHERE id = $3`,
-          [nextBalance, earnedStamps, sale.customer_id]
+          [nextBalance, earnedStamps, sale.customer_id, nextCashback, earnedCashback]
         );
 
         if (earnedStamps > 0 || redeemedStamps > 0) {
@@ -286,6 +305,22 @@ export async function POST(
               saleId,
               reversalDelta,
               nextBalance,
+              `Void/Retur ${sale.transaction_code}: ${reason}`,
+              authorizedById,
+            ]
+          );
+        }
+
+        if (earnedCashback > 0 || redeemedCashback > 0) {
+          await client.query(
+            `INSERT INTO warung.loyalty_cashback_ledger
+               (customer_id, sale_id, entry_type, amount_delta, balance_after, note, created_by)
+             VALUES ($1, $2, 'void_reversal', $3, $4, $5, $6)`,
+            [
+              sale.customer_id,
+              saleId,
+              cashbackDelta,
+              nextCashback,
               `Void/Retur ${sale.transaction_code}: ${reason}`,
               authorizedById,
             ]

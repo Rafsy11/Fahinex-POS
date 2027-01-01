@@ -43,7 +43,10 @@ export async function GET(req: NextRequest) {
     const rows = await withTenantRead(tenantContext, async client => {
       if (!rawSearch) {
         const res = await client.query(
-          `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps, total_visits, last_visit_at, created_at
+          `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps,
+                  COALESCE(cashback_balance, 0)::float AS cashback_balance,
+                  COALESCE(lifetime_cashback, 0)::float AS lifetime_cashback,
+                  total_visits, last_visit_at, created_at
            FROM warung.customers
            WHERE is_active = true
            ORDER BY last_visit_at DESC NULLS LAST, updated_at DESC
@@ -58,7 +61,10 @@ export async function GET(req: NextRequest) {
       const normPattern = normalizedPrefix ? `%${normalizedPrefix}%` : null;
 
       const res = await client.query(
-        `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps, total_visits, last_visit_at, created_at
+        `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps,
+                COALESCE(cashback_balance, 0)::float AS cashback_balance,
+                COALESCE(lifetime_cashback, 0)::float AS lifetime_cashback,
+                total_visits, last_visit_at, created_at
          FROM warung.customers
          WHERE is_active = true
            AND (
@@ -89,6 +95,8 @@ export async function GET(req: NextRequest) {
         phone_normalized: r.phone_normalized,
         stamp_balance: Number(r.stamp_balance || 0),
         lifetime_stamps: Number(r.lifetime_stamps || 0),
+        cashback_balance: Number(r.cashback_balance || 0),
+        lifetime_cashback: Number(r.lifetime_cashback || 0),
         total_visits: Number(r.total_visits || 0),
         last_visit_at: r.last_visit_at,
         created_at: r.created_at,
