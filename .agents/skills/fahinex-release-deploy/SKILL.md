@@ -38,10 +38,13 @@ Include when any `app/`, `db/`, or `docker-compose.saas.yml` file changed:
   2. `desktop/crates/pos-hardware/Cargo.toml`
   3. `desktop/src-tauri/Cargo.toml` (use `-j 1` on low virtual-memory machines)
   4. `desktop/native-gui/Cargo.toml`
-- Bump semver consistently across all 4 manifests BEFORE tagging:
+- Bump semver consistently across all 6 manifests + `desktop/package-lock.json` BEFORE tagging:
+  - `desktop/package.json`
+  - `desktop/package-lock.json` (root + `packages[""]` versions)
   - `desktop/src-tauri/tauri.conf.json`
   - `desktop/src-tauri/Cargo.toml`
   - `desktop/crates/pos-core/Cargo.toml`
+  - `desktop/crates/pos-hardware/Cargo.toml`
   - `desktop/native-gui/Cargo.toml`
 - Commit the version bump, `git push origin main`, then create & push tag `desktop-vX.Y.Z` to trigger `.github/workflows/build-desktop.yml`.
 - If a crate fails or needs a pre-release fix, block the tag step and report it explicitly.
