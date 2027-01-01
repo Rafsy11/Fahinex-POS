@@ -24,6 +24,8 @@ import {
   CheckCheck,
   X,
   CloudOff,
+  Lock,
+  Clock,
 } from 'lucide-react';
 import {
   APP_RELEASE_DATE,
@@ -67,6 +69,7 @@ type AppShellProps = {
   onRefreshData?: () => void;
   refreshingData?: boolean;
   onOpenOfflinePos?: () => void;
+  onLockScreen?: () => void;
   isServerOffline?: boolean;
   outlets?: OutletSummary[];
   activeOutletId?: string;
@@ -106,6 +109,7 @@ export default function AppShell({
   onRefreshData,
   refreshingData = false,
   onOpenOfflinePos,
+  onLockScreen,
   isServerOffline = false,
   outlets = [],
   activeOutletId,
@@ -189,6 +193,7 @@ export default function AppShell({
   const { environment, isPageVisible } = useDeviceEnvironment();
   const isOwner = isOwnerRole(userRole);
   const isManager = isManagementRole(userRole);
+  const isKasirOperator = userRole === 'owner' || userRole === 'cashier';
 
   const wasOnlineRef = useRef<boolean | null>(null);
   const warnedBatteryRef = useRef(false);
@@ -713,27 +718,33 @@ export default function AppShell({
             <span className="pos-desktop-only inline-flex items-center px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-variant text-xs font-semibold text-on-surface shrink-0">
               Gudang · Stok &amp; Masuk
             </span>
+          ) : userRole === 'admin' ? (
+            <span className="pos-desktop-only inline-flex items-center px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-variant text-xs font-semibold text-on-surface shrink-0">
+              Admin Toko · Manajemen Cabang
+            </span>
           ) : (
             <nav id="pos-mode-navigation" aria-label="Mode Aplikasi Kasir" className="pos-desktop-only flex bg-surface-container-low border border-outline-variant rounded-lg p-0.5 gap-0.5 shrink-0">
-              <button
-                id="btn-mode-warung"
-                type="button"
-                aria-current={mode === 'warung' ? 'page' : undefined}
-                aria-pressed={mode === 'warung'}
-                onClick={() => onModeChange('warung')}
-                className={`px-3 py-1 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  mode === 'warung'
-                    ? 'bg-surface-container-highest text-on-surface font-semibold'
-                    : 'text-on-surface-variant hover:text-on-surface'
-                }`}
-              >
-                {isManager && (
-                  <kbd className="px-1.5 py-0.5 text-[0.6875rem] font-mono rounded bg-surface-dim text-on-surface-variant border border-outline-variant/60">
-                    F1
-                  </kbd>
-                )}
-                Kasir
-              </button>
+              {isKasirOperator && (
+                <button
+                  id="btn-mode-warung"
+                  type="button"
+                  aria-current={mode === 'warung' ? 'page' : undefined}
+                  aria-pressed={mode === 'warung'}
+                  onClick={() => onModeChange('warung')}
+                  className={`px-3 py-1 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    mode === 'warung'
+                      ? 'bg-surface-container-highest text-on-surface font-semibold'
+                      : 'text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  {isOwner && (
+                    <kbd className="px-1.5 py-0.5 text-[0.6875rem] font-mono rounded bg-surface-dim text-on-surface-variant border border-outline-variant/60">
+                      F1
+                    </kbd>
+                  )}
+                  Kasir
+                </button>
+              )}
               {isManager && (
                 <button
                   id="btn-mode-admin"
@@ -812,6 +823,20 @@ export default function AppShell({
             >
               <MessageSquareText size={15} aria-hidden="true" />
               <span className="hidden xl:inline">Velo</span>
+            </button>
+          )}
+
+          {/* Direct Control: Manual Cashier Lock Screen Button */}
+          {mode === 'warung' && isKasirOperator && onLockScreen && (
+            <button
+              id="btn-lock-cashier-screen"
+              type="button"
+              onClick={onLockScreen}
+              title="Kunci layar kasir (PIN diperlukan untuk membuka kembali)"
+              aria-label="Kunci layar kasir"
+              className="flex items-center justify-center gap-1 p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors cursor-pointer"
+            >
+              <Lock size={15} aria-hidden="true" />
             </button>
           )}
 
@@ -923,7 +948,7 @@ export default function AppShell({
                   )}
                 </button>
 
-                {userRole !== 'warehouse' && (
+                {isKasirOperator && (
                   <button
                     id="btn-reprint-receipt"
                     type="button"
@@ -1050,7 +1075,7 @@ export default function AppShell({
           </div>
 
           {/* Direct Control 2: Tutup Shift (Desktop/Tablet Split Shell; compact uses BottomNav Menu) */}
-          {userRole !== 'warehouse' && activeSession && onCloseSession && (
+          {isKasirOperator && activeSession && onCloseSession && (
             <button
               id="btn-close-shift"
               type="button"
@@ -1231,9 +1256,9 @@ export default function AppShell({
         onToggleShortcuts={onToggleShortcuts}
         onToggleCalculator={onToggleCalculator}
         onOpenShiftHistory={userRole !== 'warehouse' ? onOpenShiftHistory : undefined}
-        onCloseSession={userRole !== 'warehouse' ? onCloseSession : undefined}
+        onCloseSession={isKasirOperator ? onCloseSession : undefined}
         onRefreshData={onRefreshData}
-        activeSession={userRole !== 'warehouse' ? activeSession : null}
+        activeSession={isKasirOperator ? activeSession : null}
         theme={theme}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
@@ -1274,7 +1299,7 @@ export default function AppShell({
               <kbd className="bg-surface-container-low border border-outline-variant px-1.5 py-0.5 rounded font-mono font-semibold text-on-surface text-[0.6875rem]">Alt+N</kbd> Item Manual
             </button>
           )}
-          {userRole !== 'warehouse' && (
+          {isKasirOperator && (
             <>
               <button
                 id="btn-footer-f10"
@@ -1462,6 +1487,12 @@ export default function AppShell({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {n.category === 'shift_early_close' && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warning-container text-on-warning-container border border-warning/30 text-[0.625rem] font-semibold">
+                              <Clock size={10} aria-hidden="true" />
+                              Tutup Lebih Awal
+                            </span>
+                          )}
                           <span className="text-xs font-semibold text-on-surface break-words">{n.title}</span>
                           {isPending && (
                             <span className="px-1.5 py-0.5 rounded bg-warning-container text-on-warning-container border border-warning/30 text-[0.625rem] font-semibold">

@@ -6,10 +6,13 @@ import { getClientIp, getUserAgent, logAudit } from '@/lib/audit-logger';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 import { getPlanLimits } from '@/lib/saas/plans';
+import { isValidUuid } from '@/lib/tenant';
 
 /**
  * GET /api/staff
- * Lists all staff accounts belonging to the active tenant (excluding password hashes) for owners.
+ * Lists staff accounts belonging to the active tenant (excluding password hashes) for owners.
+ * Supports `?outlet_id=<uuid>` (returns staff assigned to that outlet + tenant-wide owners)
+ * or `?outlet_id=all` (returns all staff across all branches).
  */
 export async function GET(req: NextRequest) {
   const { errorResponse, tenantContext } = requireAuth(req);
@@ -20,6 +23,15 @@ export async function GET(req: NextRequest) {
 
   const rateLimited = enforceRateLimit(req, 'API_GENERAL', '/api/staff');
   if (rateLimited) return rateLimited;
+
+  const rawOutletId = req.nextUrl.searchParams.get('outlet_id')?.trim() ?? '';
+  let outletFilter: string | null = null;
+  if (rawOutletId && rawOutletId !== 'all') {
+    if (!isValidUuid(rawOutletId)) {
+      return apiError('invalid_outlet_id', 'Filter ID cabang tidak valid.', 400);
+    }
+    outletFilter = rawOutletId.toLowerCase();
+  }
 
   try {
     const rows = await withTenantRead(tenantContext, async client => {
@@ -38,8 +50,9 @@ export async function GET(req: NextRequest) {
          JOIN core.users u ON u.id = m.user_id
          LEFT JOIN core.outlets o ON o.id = m.outlet_id AND o.tenant_id = m.tenant_id
          WHERE m.tenant_id = $1
+           AND ($2::uuid IS NULL OR m.outlet_id = $2 OR m.role = 'owner')
          ORDER BY (u.is_active AND m.is_active) DESC, m.role DESC, u.created_at ASC`,
-        [tenantContext.tenantId]
+        [tenantContext.tenantId, outletFilter]
       );
       return res.rows;
     });

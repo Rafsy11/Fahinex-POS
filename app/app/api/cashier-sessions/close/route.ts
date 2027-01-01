@@ -2,12 +2,44 @@ import { beginTransaction } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
+import { KASIR_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
+const EARLY_CLOSE_MAX_LOOKBACK_MINUTES = 360;
+
+function parseHhMmToMinutes(value: string | null | undefined): number | null {
+  if (!value || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
+  const [hh, mm] = value.split(':').map(Number);
+  return hh * 60 + mm;
+}
+
+function getCurrentJakartaMinutes(now: Date): { hhmm: string; minutes: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(now);
+    const hh = Number(parts.find(p => p.type === 'hour')?.value ?? '0') % 24;
+    const mm = Number(parts.find(p => p.type === 'minute')?.value ?? '0');
+    return {
+      hhmm: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+      minutes: hh * 60 + mm,
+    };
+  } catch {
+    const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+    const hh = wib.getUTCHours();
+    const mm = wib.getUTCMinutes();
+    return {
+      hhmm: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+      minutes: hh * 60 + mm,
+    };
+  }
+}
 
 class SessionBusinessError extends Error {
   readonly code: string;
@@ -24,10 +56,10 @@ class SessionBusinessError extends Error {
 }
 
 export async function POST(req: NextRequest) {
-  const { errorResponse, userId: cashierId, tenantContext } = requireAuth(req);
+  const { errorResponse, userId: cashierId, userRole, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
+  const forbidden = requireRole(req, KASIR_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/cashier-sessions/close');
@@ -147,6 +179,100 @@ export async function POST(req: NextRequest) {
         ]
       );
 
+      let earlyCloseAlert: {
+        reasons: string[];
+        closedAtHhMm: string;
+        scheduledClosingTime: string | null;
+        minutesEarly: number;
+        durationMinutes: number;
+      } | null = null;
+
+      if (userRole !== 'owner') {
+        const policyRes = await client.query<{
+          shift_closing_time: string | null;
+          shift_early_close_threshold_minutes: number | null;
+          shift_min_duration_minutes: number | null;
+        }>(
+          `SELECT shift_closing_time, shift_early_close_threshold_minutes, shift_min_duration_minutes
+           FROM core.outlets
+           WHERE id = $1 AND tenant_id = $2
+           LIMIT 1`,
+          [tenantContext.outletId, tenantContext.tenantId]
+        );
+        const policy = policyRes.rows[0];
+        if (policy) {
+          const closedAtDate = new Date(updateRes.rows[0].closed_at as string | Date);
+          const openedAtDate = new Date(session.opened_at as string | Date);
+          const durationMinutes = Math.max(
+            0,
+            Math.floor((closedAtDate.getTime() - openedAtDate.getTime()) / 60_000)
+          );
+          const { hhmm: closedAtHhMm, minutes: closedMinutes } = getCurrentJakartaMinutes(closedAtDate);
+          const scheduledMinutes = parseHhMmToMinutes(policy.shift_closing_time);
+          const thresholdMinutes = Number(policy.shift_early_close_threshold_minutes ?? 30);
+          const minDurationMinutes = Number(policy.shift_min_duration_minutes ?? 0);
+
+          const reasons: string[] = [];
+          let minutesEarly = 0;
+          if (scheduledMinutes !== null) {
+            const diff = scheduledMinutes - closedMinutes;
+            if (diff > thresholdMinutes && diff <= EARLY_CLOSE_MAX_LOOKBACK_MINUTES) {
+              minutesEarly = diff;
+              reasons.push(
+                `ditutup ${diff} menit lebih awal dari jadwal ${policy.shift_closing_time} WIB (pukul ${closedAtHhMm} WIB)`
+              );
+            }
+          }
+          if (minDurationMinutes > 0 && durationMinutes < minDurationMinutes) {
+            reasons.push(
+              `durasi shift ${durationMinutes} menit lebih singkat dari minimum ${minDurationMinutes} menit`
+            );
+          }
+
+          if (reasons.length > 0) {
+            const actorRes = await client.query<{ actor_name: string }>(
+              `SELECT COALESCE(NULLIF(full_name, ''), username, 'Kasir') AS actor_name
+               FROM core.users WHERE id = $1 LIMIT 1`,
+              [cashierId]
+            );
+            const actorName = actorRes.rows[0]?.actor_name || 'Kasir';
+            const title = `Shift ditutup lebih awal oleh ${actorName}`;
+            const message = `${actorName} menutup shift lebih awal: ${reasons.join('; ')}.`;
+            await client.query(
+              `INSERT INTO warung.owner_notifications (
+                 tenant_id, outlet_id, actor_user_id, actor_name, category,
+                 title, message, metadata, approval_status
+               ) VALUES ($1, $2, $3, $4, 'shift_early_close', $5, $6, $7::jsonb, 'info')`,
+              [
+                tenantContext.tenantId,
+                tenantContext.outletId,
+                cashierId,
+                actorName,
+                title,
+                message,
+                JSON.stringify({
+                  session_id: sessionId,
+                  closed_at_wib: closedAtHhMm,
+                  scheduled_closing_time: policy.shift_closing_time,
+                  minutes_early: minutesEarly,
+                  threshold_minutes: thresholdMinutes,
+                  duration_minutes: durationMinutes,
+                  min_duration_minutes: minDurationMinutes,
+                  cash_difference: cashDifference,
+                }),
+              ]
+            );
+            earlyCloseAlert = {
+              reasons,
+              closedAtHhMm,
+              scheduledClosingTime: policy.shift_closing_time,
+              minutesEarly,
+              durationMinutes,
+            };
+          }
+        }
+      }
+
       await client.query('COMMIT');
       inTx = false;
 
@@ -184,7 +310,11 @@ export async function POST(req: NextRequest) {
         }).catch(err => console.error('Failed to trigger daily closing recap:', err));
       }
 
-      return NextResponse.json({ success: true, session: updateRes.rows[0] });
+      return NextResponse.json({
+        success: true,
+        session: updateRes.rows[0],
+        ...(earlyCloseAlert ? { early_close_alert: earlyCloseAlert } : {}),
+      });
     } catch (e) {
       if (inTx) {
         await client.query('ROLLBACK').catch(() => {});

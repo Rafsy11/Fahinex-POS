@@ -139,10 +139,27 @@ export async function PATCH(
       const outletChanged =
         patch.outlet_id !== undefined && patch.outlet_id !== currentRow.outlet_id;
       const roleChanged = patch.role !== undefined && patch.role !== currentRow.role;
+
+      if (outletChanged && currentRow.outlet_id) {
+        const openShiftRes = await client.query(
+          `SELECT 1 FROM warung.cashier_sessions
+           WHERE tenant_id = $1 AND outlet_id = $2 AND cashier_id = $3 AND status = 'open'
+           LIMIT 1`,
+          [tenantContext.tenantId, currentRow.outlet_id, id]
+        );
+        if (openShiftRes.rows.length > 0) {
+          return {
+            kind: 'open_shift_must_close' as const,
+          };
+        }
+      }
+
+      // Pure branch reassignments migrate active core.sessions.outlet_id in place via trigger (041).
+      // Only revoke sessions when PIN, role, active flag changes, or outlet is cleared to NULL.
       const shouldRevokeSessions =
         patch.pin !== undefined ||
         roleChanged ||
-        outletChanged ||
+        (outletChanged && effectiveOutletId === null) ||
         patch.is_active === false;
 
       const otherMembershipsRes = await client.query<{ active_cnt: number; total_cnt: number }>(
@@ -253,6 +270,13 @@ export async function PATCH(
     }
     if (txResult.kind === 'validation_error') {
       return NextResponse.json({ error: txResult.error }, { status: 400 });
+    }
+    if (txResult.kind === 'open_shift_must_close') {
+      return apiError(
+        'open_shift_must_close',
+        'Karyawan masih memiliki shift kasir terbuka di cabang lama. Tutup shift terlebih dahulu sebelum memindahkan cabang.',
+        409
+      );
     }
     if (txResult.kind === 'quota_exceeded') {
       return apiError(

@@ -522,6 +522,20 @@
   }
 
   // Exact price & discount parity with app/lib/pos/cart-stock.ts
+  function isTierActiveNow(tier) {
+    if (!tier) return false;
+    var nowMs = Date.now();
+    if (tier.starts_at) {
+      var startMs = Date.parse(tier.starts_at);
+      if (Number.isFinite(startMs) && startMs > nowMs) return false;
+    }
+    if (tier.expires_at) {
+      var endMs = Date.parse(tier.expires_at);
+      if (Number.isFinite(endMs) && endMs < nowMs) return false;
+    }
+    return true;
+  }
+
   function getTierPrice(qty, basePrice, tiers) {
     if (!Array.isArray(tiers) || tiers.length === 0) {
       return { price: basePrice, name: undefined };
@@ -531,6 +545,7 @@
     var maxMinQty = -1;
     for (var i = 0; i < tiers.length; i += 1) {
       var tier = tiers[i];
+      if (!isTierActiveNow(tier)) continue;
       var minQty = Number(tier.min_qty);
       if (qty >= minQty && minQty > maxMinQty) {
         maxMinQty = minQty;
@@ -3130,11 +3145,40 @@
     }
     try {
       var health = await invoke('check_server_health', { serverUrl: targetUrl });
-      state.serverOnlineDetected = Boolean(health && health.ok);
+      var nextOnline = Boolean(health && health.ok);
+      var becameOnline = nextOnline && !state.serverOnlineDetected;
+      state.serverOnlineDetected = nextOnline;
+      if (becameOnline && !state.busyCheckout && !state.busySync) {
+        var pendingCount = Array.isArray(state.outbox)
+          ? state.outbox.filter(function (e) { return !e || e.status === 'queued' || e.status === 'pending'; }).length
+          : 0;
+        if (pendingCount > 0 || state.outboxCount > 0) {
+          void handleSyncNowQuietly();
+        }
+      }
     } catch (err) {
       state.serverOnlineDetected = false;
     }
     renderOnlineProbeButton();
+  }
+
+  async function handleSyncNowQuietly() {
+    var invoke = getInvoke();
+    if (!invoke || state.busySync || !state.scopeKey) return;
+    state.busySync = true;
+    try {
+      var report = await invoke('offline_sync_now', { scopeKey: state.scopeKey });
+      if (report && report.synced > 0 && typeof showToast === 'function') {
+        showToast(report.synced + ' transaksi offline berhasil disinkronkan otomatis.', 'success');
+      }
+      if (typeof refreshOutboxAndStats === 'function') {
+        await refreshOutboxAndStats();
+      }
+    } catch (err) {
+      // Quiet auto-sync retry will run on the next healthy poll
+    } finally {
+      state.busySync = false;
+    }
   }
 
   function startPassiveServerProbe() {

@@ -1,7 +1,7 @@
 import { beginTransaction } from '@/lib/transaction';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { isManagementRole, POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
+import { isManagementRole, KASIR_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError, parseUuidParam } from '@/lib/api/response';
@@ -21,7 +21,7 @@ class SaleActionError extends Error {
 }
 
 export async function POST(req: NextRequest) {
-  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
+  const forbidden = requireRole(req, KASIR_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

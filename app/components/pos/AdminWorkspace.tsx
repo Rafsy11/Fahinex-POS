@@ -38,6 +38,10 @@ import {
   writeAdminSidebarCollapsed,
 } from '@/lib/pos/admin-sidebar';
 import { isOwnerRole } from '@/lib/roles';
+import WholesaleTiersEditor, {
+  serializeDraftTiers,
+  type DraftWholesaleTier,
+} from '@/components/pos/WholesaleTiersEditor';
 import ModalDialog from '@/components/ui/ModalDialog';
 import { SkeletonWorkspaceTab } from '@/components/ui/Skeleton';
 
@@ -119,13 +123,7 @@ export interface Product {
   reorder_threshold: string;
   has_image?: boolean;
   image_version?: string | null;
-  pricing_tiers?: {
-    id: string;
-    product_id: string;
-    min_qty: number;
-    tier_price: number;
-    name: string;
-  }[];
+  pricing_tiers?: PricingTier[];
   is_consignment?: boolean;
   consignment_supplier_name?: string | null;
   consignment_cost_share?: string | number | null;
@@ -387,7 +385,8 @@ export default function AdminWorkspace({
 
   // Pricing Tiers Modal states
   const [selectedTiersProduct, setSelectedTiersProduct] = useState<Product | null>(null);
-  const [productTiers, setProductTiers] = useState<PricingTier[]>([]);
+  const [draftTiers, setDraftTiers] = useState<DraftWholesaleTier[]>([]);
+  const [hasTierWarnings, setHasTierWarnings] = useState(false);
   const [loadingTiers, setLoadingTiers] = useState(false);
   const [tiersError, setTiersError] = useState('');
   const [savingTiers, setSavingTiers] = useState(false);
@@ -426,12 +425,23 @@ export default function AdminWorkspace({
   const handleOpenTiersModal = async (prod: Product) => {
     setSelectedTiersProduct(prod);
     setTiersError('');
+    setHasTierWarnings(false);
     setLoadingTiers(true);
     try {
       const res = await fetch(`/api/products/${prod.id}/tiers`);
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        setProductTiers(data.tiers || []);
+        const rows = (Array.isArray(data.tiers) ? data.tiers : []) as PricingTier[];
+        setDraftTiers(
+          rows.map(r => ({
+            name: String(r.name ?? ''),
+            min_qty: r.min_qty !== undefined && r.min_qty !== null ? String(Math.round(Number(r.min_qty))) : '',
+            tier_price: r.tier_price !== undefined && r.tier_price !== null ? String(Math.round(Number(r.tier_price))) : '',
+            permanent: !r.starts_at && !r.expires_at,
+            starts_at: r.starts_at ? String(r.starts_at).slice(0, 10) : '',
+            expires_at: r.expires_at ? String(r.expires_at).slice(0, 10) : '',
+          }))
+        );
       } else {
         const err = await res.json().catch(() => ({}));
         setTiersError(
@@ -445,46 +455,26 @@ export default function AdminWorkspace({
     }
   };
 
-  const handleTierFieldChange = (idx: number, field: string, val: string) => {
-    setProductTiers(prev => prev.map((t, i) => (i === idx ? { ...t, [field]: val } : t)));
-  };
-
-  const handleAddTierRow = () => {
-    setProductTiers(prev => [...prev, { name: '', min_qty: '', tier_price: '' }]);
-  };
-
-  const handleRemoveTierRow = (idx: number) => {
-    setProductTiers(prev => prev.filter((_, i) => i !== idx));
-  };
-
-  const handleSaveTiers = async () => {
+  const handleSaveTiers = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!selectedTiersProduct) return;
+    if (hasTierWarnings) {
+      setTiersError('Perbaiki peringatan input angka pada skema grosir sebelum menyimpan.');
+      return;
+    }
+    const serialized = serializeDraftTiers(draftTiers);
+    if (!serialized.ok) {
+      setTiersError(serialized.error);
+      return;
+    }
     setSavingTiers(true);
     setTiersError('');
-
-    for (const t of productTiers) {
-      if (!t.name || t.name.trim() === '') {
-        setTiersError('Semua tingkatan wajib memiliki nama (misal: Grosir).');
-        setSavingTiers(false);
-        return;
-      }
-      if (!t.min_qty || Number.isNaN(Number(t.min_qty)) || Number(t.min_qty) <= 0) {
-        setTiersError('Kuantitas minimum harus berupa angka positif.');
-        setSavingTiers(false);
-        return;
-      }
-      if (t.tier_price === '' || Number.isNaN(Number(t.tier_price)) || Number(t.tier_price) < 0) {
-        setTiersError('Harga tingkatan harus berupa angka positif.');
-        setSavingTiers(false);
-        return;
-      }
-    }
 
     try {
       const res = await fetch(`/api/products/${selectedTiersProduct.id}/tiers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tiers: productTiers }),
+        body: JSON.stringify({ tiers: serialized.payload }),
       });
       if (res.ok) {
         onToast(`Harga grosir untuk ${selectedTiersProduct.name} berhasil diperbarui.`, 'success');
@@ -732,7 +722,9 @@ export default function AdminWorkspace({
           />
         )}
 
-        {activeTab === 'staff' && isOwner && <StaffManagementTab onToast={onToast} />}
+        {activeTab === 'staff' && isOwner && (
+          <StaffManagementTab onToast={onToast} outletId={outletId} />
+        )}
 
         {activeTab === 'audit' && isOwner && <AuditTrailTab onToast={onToast} />}
 
@@ -796,7 +788,7 @@ export default function AdminWorkspace({
           title={selectedTiersProduct ? `Harga Grosir: ${selectedTiersProduct.name}` : 'Harga Grosir'}
           icon={<Tag size={18} aria-hidden="true" />}
           dismissible={!savingTiers}
-          maxWidth="32rem"
+          maxWidth="40rem"
           footer={
             <>
               <button
@@ -808,9 +800,9 @@ export default function AdminWorkspace({
                 Batal
               </button>
               <button
-                type="button"
-                onClick={handleSaveTiers}
-                disabled={savingTiers || loadingTiers}
+                type="submit"
+                form="admin-pricing-tiers-form"
+                disabled={savingTiers || loadingTiers || hasTierWarnings}
                 className="bg-primary hover:bg-primary-hover text-on-primary text-xs font-bold rounded-lg px-5 py-2.5 flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
               >
                 {savingTiers ? <><Loader2 size={14} className="animate-spin" /> Menyimpan...</> : 'Simpan Perubahan'}
@@ -818,7 +810,7 @@ export default function AdminWorkspace({
             </>
           }
         >
-          <div className="flex flex-col gap-4">
+          <form id="admin-pricing-tiers-form" onSubmit={handleSaveTiers} noValidate className="flex flex-col gap-4">
             {tiersError && (
               <div role="alert" className="flex items-center gap-2 bg-error-container text-on-error-container rounded-lg p-3 text-xs border border-error/25">
                 <AlertCircle size={16} className="shrink-0" />
@@ -831,68 +823,15 @@ export default function AdminWorkspace({
                 <Loader2 size={24} className="animate-spin mr-2" /> Memuat detail...
               </div>
             ) : (
-              <>
-                <div className="flex flex-col gap-3 max-h-[300px] overflow-y-auto pr-1">
-                  <div className="grid grid-cols-12 gap-2 text-xs text-on-surface-variant font-medium">
-                    <div className="col-span-5">Nama tingkat</div>
-                    <div className="col-span-3 text-center">Min. qty</div>
-                    <div className="col-span-3 text-right">Harga (Rp)</div>
-                    <div className="col-span-1"></div>
-                  </div>
-
-                  {productTiers.length === 0 ? (
-                    <div className="text-center py-8 text-on-surface-variant text-sm">
-                      Belum ada tingkatan harga grosir. Klik tambah untuk membuat.
-                    </div>
-                  ) : (
-                    productTiers.map((t, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                        <input
-                          type="text"
-                          placeholder="Grosir / Dus"
-                          value={t.name}
-                          onChange={e => handleTierFieldChange(idx, 'name', e.target.value)}
-                          className="col-span-5 bg-surface-dim border border-outline-variant rounded px-2.5 py-2 text-on-surface text-xs focus:border-primary outline-none transition-colors"
-                        />
-                        <input
-                          type="number"
-                          placeholder="10"
-                          min={1}
-                          value={t.min_qty}
-                          onChange={e => handleTierFieldChange(idx, 'min_qty', e.target.value)}
-                          className="col-span-3 bg-surface-dim border border-outline-variant rounded px-2.5 py-2 text-on-surface font-mono text-xs text-center focus:border-primary outline-none transition-colors [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                        <input
-                          type="number"
-                          placeholder="2800"
-                          min={0}
-                          value={t.tier_price}
-                          onChange={e => handleTierFieldChange(idx, 'tier_price', e.target.value)}
-                          className="col-span-3 bg-surface-dim border border-outline-variant rounded px-2.5 py-2 text-on-surface font-mono text-xs text-right focus:border-primary outline-none transition-colors [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveTierRow(idx)}
-                          aria-label="Hapus tingkat harga"
-                          className="col-span-1 p-1.5 hover:bg-error-container hover:text-on-error-container rounded text-on-surface-variant transition-colors flex items-center justify-center cursor-pointer"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAddTierRow}
-                  className="bg-surface-container-highest border border-outline-variant text-on-surface text-xs rounded-lg py-2.5 flex items-center justify-center gap-1.5 hover:bg-surface-container-high transition-colors cursor-pointer w-full font-bold"
-                >
-                  <Plus size={14} /> Tambah Tingkat Harga
-                </button>
-              </>
+              <WholesaleTiersEditor
+                tiers={draftTiers}
+                onChange={setDraftTiers}
+                defaultOpen
+                onWarningsChange={setHasTierWarnings}
+                label="Tingkat Harga Grosir & Periode Berlaku"
+              />
             )}
-          </div>
+          </form>
         </ModalDialog>
         {/* Mobile Grouped Admin Menu Picker */}
         <ModalDialog

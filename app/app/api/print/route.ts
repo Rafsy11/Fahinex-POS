@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
+import { KASIR_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { ensureCupsProxy } from '@/lib/print/proxy';
 import { getStoreSettings } from '@/lib/store-settings';
@@ -197,7 +197,7 @@ function buildRawReceiptText(d: ValidatedReceiptPayload, store: StoreSettings): 
 }
 
 export async function POST(req: Request) {
-  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
+  const forbidden = requireRole(req, KASIR_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const tenantRes = resolveTenantContext(req);

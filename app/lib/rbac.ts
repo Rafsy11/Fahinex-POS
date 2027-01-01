@@ -5,6 +5,7 @@ import { type UserRole } from '@/lib/roles';
 export {
   OWNER_ONLY_ROLES,
   MANAGEMENT_ROLES,
+  KASIR_OPERATOR_ROLES,
   POS_OPERATOR_ROLES,
   CATALOG_READ_ROLES,
   STOCK_OPERATOR_ROLES,

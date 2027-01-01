@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { isManagementRole, POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
+import { isManagementRole, KASIR_OPERATOR_ROLES, POS_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { enforceRateLimit } from '@/lib/rate-limiter';
 import { withTenantRead, withTenantTransaction } from '@/lib/transaction';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
@@ -146,7 +146,7 @@ export async function POST(req: NextRequest) {
   const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
-  const forbidden = requireRole(req, POS_OPERATOR_ROLES);
+  const forbidden = requireRole(req, KASIR_OPERATOR_ROLES);
   if (forbidden) return forbidden;
 
   const rateLimited = enforceRateLimit(req, 'API_WRITE', '/api/cashier-sessions/cash-movements');

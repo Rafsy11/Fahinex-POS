@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getJwtSecret } from '@/lib/runtime-env';
 import { getSecurityHeaders } from '@/lib/security-headers';
 import { evaluateTenantSubscription } from '@/lib/saas/plans';
+import { setSessionCookie, signSessionJwt } from '@/lib/auth/session-token';
 
 const SESSION_COOKIE = process.env.SESSION_COOKIE_NAME || 'pos_session';
 const PUBLIC_PATHS = [
@@ -42,6 +43,12 @@ interface VerifiedSessionContext {
   outletId: string;
   accessAllowed: boolean;
   subscriptionState: string;
+  rotatedJwt?: {
+    token: string;
+    tokenHash: string;
+    maxAgeSec: number;
+    previousTokenHash: string;
+  };
 }
 
 type SessionFailureReason =
@@ -211,15 +218,21 @@ export async function proxy(req: NextRequest) {
     const decoded = await verifyToken(token);
     if (decoded) {
       try {
+        const currentTokenHash = createHash('sha256').update(token).digest('hex');
         const session = await db.query(
           `SELECT
              s.user_id,
              s.tenant_id,
              s.outlet_id,
+             s.expires_at,
+             s.session_family_id,
              (s.expires_at <= now()) AS session_expired,
+             u.username,
+             u.full_name,
              u.is_active AS user_is_active,
              m.is_active AS membership_is_active,
              m.role AS membership_role,
+             m.outlet_id AS membership_outlet_id,
              t.plan_tier,
              t.status AS tenant_status,
              t.trial_ends_at,
@@ -234,7 +247,7 @@ export async function proxy(req: NextRequest) {
            WHERE s.token_hash = $1
              AND s.user_id = $2
            LIMIT 1`,
-          [createHash('sha256').update(token).digest('hex'), decoded.sub]
+          [currentTokenHash, decoded.sub]
         );
 
         const row = session.rows[0];
@@ -258,8 +271,15 @@ export async function proxy(req: NextRequest) {
           const roleMatches = row.membership_role === tokenRole;
           const tenantMatches = !tokenTenantId || row.tenant_id === tokenTenantId;
           const outletMatches = !tokenOutletId || row.outlet_id === tokenOutletId;
+          const seamlessOutletTransfer =
+            roleMatches &&
+            tenantMatches &&
+            !outletMatches &&
+            row.membership_role !== 'owner' &&
+            Boolean(row.membership_outlet_id) &&
+            row.outlet_id === row.membership_outlet_id;
 
-          if (!roleMatches || !tenantMatches || !outletMatches) {
+          if (!roleMatches || !tenantMatches || (!outletMatches && !seamlessOutletTransfer)) {
             sessionFailure = SESSION_FAILURES.session_revoked;
           } else {
             const sub = evaluateTenantSubscription({
@@ -269,6 +289,47 @@ export async function proxy(req: NextRequest) {
               subscription_ends_at: row.subscription_ends_at as string | Date | null,
               grace_days: row.grace_days != null ? Number(row.grace_days) : null,
             });
+            let rotatedJwt: VerifiedSessionContext['rotatedJwt'];
+            if (seamlessOutletTransfer) {
+              const expiresMs = row.expires_at ? new Date(row.expires_at as string | Date).getTime() : 0;
+              const remainingSec = Math.max(300, Math.floor((expiresMs - Date.now()) / 1000));
+              const signed = signSessionJwt(
+                {
+                  sub: String(row.user_id),
+                  username: String(row.username || ''),
+                  full_name: String(row.full_name || ''),
+                  role: String(row.membership_role),
+                  tenant_id: String(row.tenant_id),
+                  outlet_id: String(row.outlet_id),
+                },
+                remainingSec
+              );
+              await db.query(
+                `INSERT INTO core.sessions (token_hash, user_id, tenant_id, outlet_id, expires_at, session_family_id)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (token_hash) DO NOTHING`,
+                [
+                  signed.tokenHash,
+                  row.user_id,
+                  row.tenant_id,
+                  row.outlet_id,
+                  new Date(Date.now() + remainingSec * 1000).toISOString(),
+                  row.session_family_id ?? null,
+                ]
+              );
+              await db.query(
+                `UPDATE core.sessions
+                 SET expires_at = LEAST(expires_at, now() + interval '15 seconds')
+                 WHERE token_hash = $1 AND user_id = $2`,
+                [currentTokenHash, row.user_id]
+              );
+              rotatedJwt = {
+                token: signed.token,
+                tokenHash: signed.tokenHash,
+                maxAgeSec: remainingSec,
+                previousTokenHash: currentTokenHash,
+              };
+            }
             verifiedSession = {
               userId: String(row.user_id),
               role: String(row.membership_role),
@@ -276,6 +337,7 @@ export async function proxy(req: NextRequest) {
               outletId: String(row.outlet_id),
               accessAllowed: sub.access_allowed,
               subscriptionState: sub.state,
+              rotatedJwt,
             };
           }
         }
@@ -368,6 +430,11 @@ export async function proxy(req: NextRequest) {
       headers: requestHeaders,
     },
   });
+
+  if (verifiedSession.rotatedJwt) {
+    setSessionCookie(response, req, verifiedSession.rotatedJwt.token, verifiedSession.rotatedJwt.maxAgeSec);
+    response.headers.set('X-Outlet-Reassigned', verifiedSession.outletId);
+  }
 
   // Authenticated pages and API data must not be shared by an HTTP cache.
   response.headers.set('Cache-Control', 'private, no-store');

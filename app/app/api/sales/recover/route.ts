@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { POS_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
+import { KASIR_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
-  const denied = requireRole(req, POS_OPERATOR_ROLES);
+  const denied = requireRole(req, KASIR_OPERATOR_ROLES);
   if (denied) return denied;
 
   const tenantRes = resolveTenantContext(req);

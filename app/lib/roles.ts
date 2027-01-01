@@ -6,6 +6,7 @@ export type UserRole = 'owner' | 'admin' | 'cashier' | 'warehouse';
 
 export const OWNER_ONLY_ROLES: readonly UserRole[] = ['owner'] as const;
 export const MANAGEMENT_ROLES: readonly UserRole[] = ['owner', 'admin'] as const;
+export const KASIR_OPERATOR_ROLES: readonly UserRole[] = ['owner', 'cashier'] as const;
 export const POS_OPERATOR_ROLES: readonly UserRole[] = ['owner', 'admin', 'cashier'] as const;
 export const CATALOG_READ_ROLES: readonly UserRole[] = [
   'owner',

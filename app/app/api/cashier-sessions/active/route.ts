@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth } from '@/lib/rbac';
+import { KASIR_OPERATOR_ROLES, requireAuth, requireRole } from '@/lib/rbac';
 import { tenantQuery } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 
 export async function GET(req: NextRequest) {
   const { errorResponse, userId: cashierId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
+
+  const forbidden = requireRole(req, KASIR_OPERATOR_ROLES);
+  if (forbidden) return forbidden;
 
   try {
     const { rows } = await tenantQuery(

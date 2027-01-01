@@ -9,6 +9,7 @@ import {
   Camera,
   Clock,
   ImagePlus,
+  Layers,
   Loader2,
   Package,
   PackageCheck,
@@ -30,6 +31,7 @@ import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import { compressProofImage } from '@/lib/pos/compress-proof-image';
 import { extractHttpResponseError } from '@/lib/api/client';
 import ExpiryAlertModal, { type ExpiringProductItem } from '@/components/pos/ExpiryAlertModal';
+import ProductBatchesModal from '@/components/pos/ProductBatchesModal';
 import LowStockAlertModal from '@/components/pos/LowStockAlertModal';
 import ModalDialog from '@/components/ui/ModalDialog';
 import ProductSearchCombobox from '@/components/ui/ProductSearchCombobox';
@@ -225,6 +227,7 @@ function getDaysUntilExpiry(expiryDate?: string | null): number | null {
 }
 
 interface WarehouseStockViewProps {
+  outletId?: string;
   outletName?: string;
   scannedBarcode?: { code: string; timestamp: number } | null;
 }
@@ -237,7 +240,7 @@ interface WarehouseStockViewProps {
  * - View active product/category discounts & submit proposals with validity duration to Owner
  * Financial metrics, HPP, destructive stock shrinkage, and global promos remain restricted to Owners.
  */
-export default function WarehouseStockView({ outletName, scannedBarcode }: WarehouseStockViewProps) {
+export default function WarehouseStockView({ outletId, outletName, scannedBarcode }: WarehouseStockViewProps) {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<WarehouseTab>('stock');
   const [products, setProducts] = useState<WarehouseProduct[]>([]);
@@ -251,6 +254,7 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
   const [statusFilter, setStatusFilter] = useState<StockStatusFilter>('all');
   const [expiryModalOpen, setExpiryModalOpen] = useState(false);
   const [lowStockModalOpen, setLowStockModalOpen] = useState(false);
+  const [batchesTarget, setBatchesTarget] = useState<WarehouseProduct | null>(null);
 
   // Camera scanner modal target
   const [scannerTarget, setScannerTarget] = useState<'search' | 'new_product' | null>(null);
@@ -1001,14 +1005,24 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
                               (Min: {Number(prod.reorder_threshold ?? 5)})
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRestock(prod)}
-                            className="px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                          >
-                            <Plus size={12} aria-hidden="true" />
-                            <span>Terima Stok</span>
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setBatchesTarget(prod)}
+                              className="px-2 py-1.5 rounded-lg bg-surface-container-high border border-outline-variant text-on-surface text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Layers size={12} aria-hidden="true" />
+                              <span>Batch</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRestock(prod)}
+                              className="px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <Plus size={12} aria-hidden="true" />
+                              <span>Terima Stok</span>
+                            </button>
+                          </div>
                         </div>
                         {prod.nearest_expiry_date && (
                           <p className={`text-[0.6875rem] font-medium ${daysExp !== null && daysExp <= EXPIRING_SOON_DAYS ? 'text-error' : 'text-on-surface-variant'}`}>
@@ -1081,14 +1095,24 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
                               )}
                             </td>
                             <td className="p-3 pr-4 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenRestock(prod)}
-                                className="px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-primary hover:text-on-primary border border-outline-variant text-on-surface text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                              >
-                                <Plus size={12} aria-hidden="true" />
-                                <span>Terima Stok</span>
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setBatchesTarget(prod)}
+                                  className="px-2 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <Layers size={12} aria-hidden="true" />
+                                  <span>Batch</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenRestock(prod)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-primary hover:text-on-primary border border-outline-variant text-on-surface text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                  <Plus size={12} aria-hidden="true" />
+                                  <span>Terima Stok</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1234,7 +1258,11 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
               required
               autoFocus
               value={restockQty}
-              onChange={e => setRestockQty(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)}
+              onChange={e => {
+                const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: restockQty });
+                setRestockQty(res.digits);
+                setRestockError(res.warning ?? '');
+              }}
               placeholder="Contoh: 24"
               className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none"
             />
@@ -1356,11 +1384,19 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
               <label htmlFor="wh-np-qty" className="text-xs font-semibold text-on-surface">
                 Jumlah masuk <span className="text-error">*</span>
               </label>
-              <input id="wh-np-qty" type="text" inputMode="numeric" required value={npStockQty} onChange={e => setNpStockQty(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)} placeholder="Contoh: 12" className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none" />
+              <input id="wh-np-qty" type="text" inputMode="numeric" required value={npStockQty} onChange={e => {
+                const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: npStockQty });
+                setNpStockQty(res.digits);
+                setNpError(res.warning ?? '');
+              }} placeholder="Contoh: 12" className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none" />
             </div>
             <div className="flex flex-col gap-1">
               <label htmlFor="wh-np-reorder" className="text-xs font-semibold text-on-surface">Batas minimal stok</label>
-              <input id="wh-np-reorder" type="text" inputMode="numeric" value={npReorder} onChange={e => setNpReorder(sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' }).digits)} className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none" />
+              <input id="wh-np-reorder" type="text" inputMode="numeric" value={npReorder} onChange={e => {
+                const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity', previousValue: npReorder });
+                setNpReorder(res.digits);
+                setNpError(res.warning ?? '');
+              }} className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none" />
             </div>
           </div>
           <p className="text-[0.6875rem] text-on-surface-variant bg-surface-container-low border border-outline-variant rounded-lg px-3 py-2">
@@ -1516,7 +1552,11 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
                 inputMode="numeric"
                 required
                 value={propValue}
-                onChange={e => setPropValue(sanitizeNumericFieldInput(e.target.value, { kind: 'currency' }).digits)}
+                onChange={e => {
+                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency', previousValue: propValue });
+                  setPropValue(res.digits);
+                  setPropError(res.warning ?? '');
+                }}
                 placeholder={propValueType === 'percentage' ? 'Contoh: 15' : 'Contoh: 2000'}
                 className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none"
               />
@@ -1588,6 +1628,21 @@ export default function WarehouseStockView({ outletName, scannedBarcode }: Wareh
         isOwner={false}
         onClose={() => setExpiryModalOpen(false)}
         onDismissForToday={() => setExpiryModalOpen(false)}
+        onManageBatches={item => {
+          const match = products.find(p => p.id === item.id) ?? null;
+          if (match) setBatchesTarget(match);
+        }}
+      />
+      <ProductBatchesModal
+        open={Boolean(batchesTarget)}
+        productId={batchesTarget?.id ?? null}
+        productName={batchesTarget?.name}
+        productUnit={batchesTarget?.unit}
+        canAdjust={false}
+        canSeeCost={false}
+        onClose={() => setBatchesTarget(null)}
+        onChanged={() => void loadInventory()}
+        onToast={showToast}
       />
       <LowStockAlertModal
         open={lowStockModalOpen && lowStockItems.length > 0}

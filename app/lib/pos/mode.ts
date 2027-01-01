@@ -21,8 +21,9 @@ export function isAgentModeRequested(raw: string | null | undefined): boolean {
 
 /**
  * Sanitizes a raw POS mode value against allowed modes and the user's role.
- * Coerces `'agent'` and any unrecognized values safely to `'warung'`,
- * locks `'warehouse'` users strictly to `'warehouse'`, and grants `'admin'` to `'owner'` or `'admin'`.
+ * Coerces `'agent'` and any unrecognized values safely,
+ * locks `'warehouse'` users strictly to `'warehouse'`, locks `'admin'` users strictly to `'admin'`,
+ * and grants `'admin'` or `'warung'` to `'owner'`.
  *
  * @param raw - Raw mode string from query parameter or `localStorage`.
  * @param userRole - Authenticated user role (`'owner'`, `'admin'`, `'cashier'`, `'warehouse'`).
@@ -30,8 +31,8 @@ export function isAgentModeRequested(raw: string | null | undefined): boolean {
  * @returns A valid `PosMode` (`'warung'`, `'admin'`, or `'warehouse'`).
  * @example
  * sanitizePosMode('agent', 'cashier'); // 'warung'
+ * sanitizePosMode('warung', 'admin', true); // 'admin'
  * sanitizePosMode(null, 'owner', true); // 'admin'
- * sanitizePosMode(null, 'admin', true); // 'admin'
  * sanitizePosMode('admin', 'warehouse'); // 'warehouse'
  */
 export function sanitizePosMode(
@@ -41,6 +42,9 @@ export function sanitizePosMode(
 ): PosMode {
   if (userRole === 'warehouse') {
     return 'warehouse';
+  }
+  if (userRole === 'admin') {
+    return 'admin';
   }
 
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';

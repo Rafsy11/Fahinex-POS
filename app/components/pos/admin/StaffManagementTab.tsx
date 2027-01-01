@@ -30,6 +30,7 @@ import { extractHttpResponseError } from '@/lib/api/client';
 
 interface StaffManagementTabProps {
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  outletId?: string;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -43,11 +44,11 @@ const ROLE_LABELS: Record<string, string> = {
  * Owner-only Staff & Access Management tab: create owner/admin/cashier/warehouse accounts,
  * assign staff explicitly to specific branches, edit roles, reset PINs, and toggle access safely.
  */
-export default function StaffManagementTab({ onToast }: StaffManagementTabProps) {
+export default function StaffManagementTab({ onToast, outletId }: StaffManagementTabProps) {
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [outlets, setOutlets] = useState<OutletSummary[]>([]);
-  const [activeOutletId, setActiveOutletId] = useState<string>('');
-  const [branchFilter, setBranchFilter] = useState<string>('all');
+  const [activeOutletId, setActiveOutletId] = useState<string>(outletId || '');
+  const [branchFilter, setBranchFilter] = useState<string>(outletId || 'all');
   const [currentUserId, setCurrentUserId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -67,12 +68,24 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
   const [toggleTarget, setToggleTarget] = useState<StaffMember | null>(null);
   const [toggling, setToggling] = useState(false);
 
-  const fetchStaff = useCallback(async () => {
+  useDeferredEffect(() => {
+    if (outletId) {
+      setActiveOutletId(outletId);
+      setBranchFilter(outletId);
+    }
+  }, [outletId]);
+
+  const fetchStaff = useCallback(async (overrideFilter?: string) => {
     setLoading(true);
     setLoadError('');
     try {
+      const effectiveFilter = overrideFilter ?? branchFilter;
+      const staffUrl =
+        effectiveFilter && effectiveFilter !== 'all' && effectiveFilter !== 'unassigned'
+          ? `/api/staff?outlet_id=${encodeURIComponent(effectiveFilter)}`
+          : '/api/staff?outlet_id=all';
       const [staffRes, meRes, outletsRes] = await Promise.all([
-        fetch('/api/staff', { cache: 'no-store' }),
+        fetch(staffUrl, { cache: 'no-store' }),
         fetch('/api/auth/me', { cache: 'no-store' }),
         fetch('/api/outlets', { cache: 'no-store' }),
       ]);
@@ -114,7 +127,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [onToast, branchFilter]);
 
   useDeferredEffect(() => {
     void fetchStaff();
@@ -127,7 +140,7 @@ export default function StaffManagementTab({ onToast }: StaffManagementTabProps)
     if (branchFilter === 'unassigned') {
       return staff.filter(m => !m.outlet_id);
     }
-    return staff.filter(m => m.outlet_id === branchFilter);
+    return staff.filter(m => m.outlet_id === branchFilter || m.role === 'owner');
   }, [staff, branchFilter]);
 
   const openCreateModal = () => {

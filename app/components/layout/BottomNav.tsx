@@ -289,21 +289,23 @@ export default function BottomNav({
           </button>
         ) : (
           <>
-            {/* Mode Kasir / Warung */}
-            <button
-              type="button"
-              onClick={() => onModeChange('warung')}
-              aria-current={mode === 'warung' ? 'page' : undefined}
-              aria-pressed={mode === 'warung'}
-              className={`flex flex-col items-center justify-center flex-1 min-h-11 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                mode === 'warung'
-                  ? 'text-on-surface font-semibold bg-surface-container-high'
-                  : 'text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              <Store size={19} aria-hidden="true" />
-              <span className="text-[0.6875rem] mt-0.5">Kasir</span>
-            </button>
+            {/* Mode Kasir / Warung (owner & cashier only; admin is restricted to Admin panel) */}
+            {userRole !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => onModeChange('warung')}
+                aria-current={mode === 'warung' ? 'page' : undefined}
+                aria-pressed={mode === 'warung'}
+                className={`flex flex-col items-center justify-center flex-1 min-h-11 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  mode === 'warung'
+                    ? 'text-on-surface font-semibold bg-surface-container-high'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <Store size={19} aria-hidden="true" />
+                <span className="text-[0.6875rem] mt-0.5">Kasir</span>
+              </button>
+            )}
 
             {/* Mode Admin (Owner & Admin Toko) */}
             {isManager && (
