@@ -42,23 +42,105 @@ function getPasswordValidationError(value: string): string {
   return '';
 }
 
-function ResetSuccessNotice() {
+type LoginReasonKey =
+  | 'session_expired'
+  | 'session_revoked'
+  | 'account_disabled'
+  | 'membership_inactive'
+  | 'tenant_suspended'
+  | 'tenant_archived'
+  | 'outlet_inactive';
+
+const LOGIN_REASON_NOTICES: Record<
+  LoginReasonKey,
+  { tone: 'warning' | 'error'; message: string }
+> = {
+  session_expired: {
+    tone: 'warning',
+    message: 'Sesi Anda telah berakhir atau dicabut. Silakan masuk kembali.',
+  },
+  session_revoked: {
+    tone: 'warning',
+    message: 'Hak akses atau cabang Anda berubah. Silakan masuk kembali.',
+  },
+  account_disabled: {
+    tone: 'error',
+    message: 'Akun Anda dinonaktifkan. Hubungi pemilik atau admin toko.',
+  },
+  membership_inactive: {
+    tone: 'error',
+    message: 'Keanggotaan akun Anda di toko ini sedang dinonaktifkan. Hubungi pemilik toko.',
+  },
+  tenant_suspended: {
+    tone: 'error',
+    message: 'Toko sedang ditangguhkan sementara. Hubungi pemilik toko atau admin Fahinex.',
+  },
+  tenant_archived: {
+    tone: 'error',
+    message: 'Akun toko ini telah ditutup atau diarsipkan.',
+  },
+  outlet_inactive: {
+    tone: 'error',
+    message: 'Cabang aktif Anda sedang dinonaktifkan. Hubungi pemilik toko.',
+  },
+};
+
+function getLoginErrorFallback(status: number): string {
+  if (status >= 500) return 'Terjadi kesalahan pada server. Coba beberapa saat lagi.';
+  if (status === 429) {
+    return 'Terlalu banyak percobaan masuk. Tunggu beberapa saat lalu coba lagi.';
+  }
+  if (status === 402) {
+    return 'Masa uji coba atau langganan toko Anda telah berakhir. Hubungi admin Fahinex.';
+  }
+  if (status === 403) return 'Akses akun Anda sedang dibatasi. Hubungi pemilik atau admin toko.';
+  if (status === 401) {
+    return 'Username/email atau password salah. Pastikan akun sudah terdaftar atau daftar gratis.';
+  }
+  return 'Gagal memproses permintaan masuk. Periksa data Anda dan coba lagi.';
+}
+
+function LoginQueryNotices() {
   const searchParams = useSearchParams();
-  if (searchParams.get('reset') !== '1') return null;
+  const isResetSuccess = searchParams.get('reset') === '1';
+  const reasonParam = searchParams.get('reason') ?? '';
+  const reasonNotice = Object.hasOwn(LOGIN_REASON_NOTICES, reasonParam)
+    ? LOGIN_REASON_NOTICES[reasonParam as LoginReasonKey]
+    : null;
+
+  if (!isResetSuccess && !reasonNotice) return null;
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="mt-4 flex items-start gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-primary/10 text-on-surface border border-primary/30"
-    >
-      <CheckCircle2
-        size={15}
-        className="shrink-0 mt-0.5 text-primary dark:text-signal-teal"
-        aria-hidden="true"
-      />
-      <span>Password berhasil diperbarui. Silakan masuk dengan password baru Anda.</span>
-    </div>
+    <>
+      {isResetSuccess && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-4 flex items-start gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-primary/10 text-on-surface border border-primary/30"
+        >
+          <CheckCircle2
+            size={15}
+            className="shrink-0 mt-0.5 text-primary dark:text-signal-teal"
+            aria-hidden="true"
+          />
+          <span>Password berhasil diperbarui. Silakan masuk dengan password baru Anda.</span>
+        </div>
+      )}
+      {reasonNotice && (
+        <div
+          role={reasonNotice.tone === 'error' ? 'alert' : 'status'}
+          aria-live={reasonNotice.tone === 'error' ? undefined : 'polite'}
+          className={
+            reasonNotice.tone === 'error'
+              ? 'mt-4 flex items-start gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-error-container text-on-error-container border border-error/25'
+              : 'mt-4 flex items-start gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-warning-container/80 text-on-warning-container border border-warning/30'
+          }
+        >
+          <AlertCircle size={15} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{reasonNotice.message}</span>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -205,16 +287,17 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
 
         if (!res.ok) {
           const retryAfter = res.headers.get('Retry-After');
-          if (res.status === 429 && retryAfter) {
-            const parsed = parseInt(retryAfter, 10) || DEFAULT_LOCKOUT_SECONDS;
-            setLockoutSeconds(parsed);
-            setLockoutTotal(parsed);
+          if (res.status === 429) {
+            const parsed = retryAfter ? parseInt(retryAfter, 10) : NaN;
+            const lockout = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOCKOUT_SECONDS;
+            setLockoutSeconds(lockout);
+            setLockoutTotal(lockout);
           }
 
           const message =
             typeof data.error === 'string'
               ? data.error
-              : data.error?.message || 'Username atau PIN tidak sesuai.';
+              : data.error?.message || getLoginErrorFallback(res.status);
           setServerError(message);
           triggerShake();
 
@@ -269,7 +352,7 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
             </p>
 
             <Suspense fallback={null}>
-              <ResetSuccessNotice />
+              <LoginQueryNotices />
             </Suspense>
 
             <form onSubmit={handleSubmit} noValidate className="login-form-stack">
@@ -422,6 +505,7 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
                     <span>Terlalu banyak percobaan</span>
                     <span className="font-mono tabular-nums">{lockoutSeconds} detik</span>
                   </div>
+                  {serverError && <p className="text-xs leading-relaxed">{serverError}</p>}
                   <div
                     role="progressbar"
                     aria-valuenow={lockoutSeconds}

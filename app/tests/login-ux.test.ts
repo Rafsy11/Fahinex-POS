@@ -112,7 +112,7 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
     const rememberTtl = Number(rememberedSessions.rows[0].ttl_sec);
     assert.ok(rememberTtl > 2_500_000, `Expected ~30d session TTL, got ${rememberTtl}`);
 
-    // 2. Wrong PIN returns 401
+    // 2. Wrong PIN returns 401 invalid_credentials (Opsi A generic message)
     const badPinRes = await loginRoute(
       new Request('http://127.0.0.1:3000/api/auth/login', {
         method: 'POST',
@@ -121,8 +121,9 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
       })
     );
     assert.equal(badPinRes.status, 401);
+    assert.equal((await badPinRes.json()).error.code, 'invalid_credentials');
 
-    // 3. Deactivated staff returns 401
+    // 3. Deactivated staff with valid PIN returns 403 account_disabled
     const inactiveRes = await loginRoute(
       new Request('http://127.0.0.1:3000/api/auth/login', {
         method: 'POST',
@@ -130,7 +131,73 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
         body: JSON.stringify({ username: 'kasir.nonaktif', pin: '654321' }),
       })
     );
-    assert.equal(inactiveRes.status, 401);
+    assert.equal(inactiveRes.status, 403);
+    assert.equal((await inactiveRes.json()).error.code, 'account_disabled');
+
+    // 4. Deactivated staff with wrong PIN returns 401 invalid_credentials (zero enumeration)
+    const inactiveBadPinRes = await loginRoute(
+      new Request('http://127.0.0.1:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.14' },
+        body: JSON.stringify({ username: 'kasir.nonaktif', pin: '000000' }),
+      })
+    );
+    assert.equal(inactiveBadPinRes.status, 401);
+    assert.equal((await inactiveBadPinRes.json()).error.code, 'invalid_credentials');
+
+    // 5. Unknown user returns 401 invalid_credentials
+    const unknownRes = await loginRoute(
+      new Request('http://127.0.0.1:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.15' },
+        body: JSON.stringify({ username: 'tidak.ada.user', pin: '654321' }),
+      })
+    );
+    assert.equal(unknownRes.status, 401);
+    assert.equal((await unknownRes.json()).error.code, 'invalid_credentials');
+
+    // 6. Malformed JSON returns 400 invalid_json
+    const badJsonRes = await loginRoute(
+      new Request('http://127.0.0.1:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.16' },
+        body: '{not-valid-json',
+      })
+    );
+    assert.equal(badJsonRes.status, 400);
+    assert.equal((await badJsonRes.json()).error.code, 'invalid_json');
+
+    // 7. Staff assigned to inactive outlet returns 403 outlet_inactive (no silent fallback to active default outlet)
+    const tenantRes = await client.query('SELECT id FROM core.tenants ORDER BY created_at ASC LIMIT 1');
+    const tenantId = String(tenantRes.rows[0].id);
+    const deadOutletRes = await client.query(
+      `INSERT INTO core.outlets (tenant_id, name, is_default, is_active)
+       VALUES ($1, 'Cabang Tutup', false, false)
+       RETURNING id`,
+      [tenantId]
+    );
+    const deadOutletId = String(deadOutletRes.rows[0].id);
+    const staffDeadRes = await client.query(
+      `INSERT INTO core.users (username, pin_hash, full_name, role, is_active)
+       VALUES ('kasir.cabangmati', crypt('654321', gen_salt('bf', 10)), 'Kasir Cabang Mati', 'cashier', true)
+       RETURNING id`
+    );
+    const staffDeadId = String(staffDeadRes.rows[0].id);
+    await client.query(
+      `INSERT INTO core.tenant_memberships (tenant_id, user_id, outlet_id, role, is_active)
+       VALUES ($1, $2, $3, 'cashier', true)`,
+      [tenantId, staffDeadId, deadOutletId]
+    );
+
+    const deadOutletLoginRes = await loginRoute(
+      new Request('http://127.0.0.1:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '127.0.0.17' },
+        body: JSON.stringify({ username: 'kasir.cabangmati', pin: '654321' }),
+      })
+    );
+    assert.equal(deadOutletLoginRes.status, 403);
+    assert.equal((await deadOutletLoginRes.json()).error.code, 'outlet_inactive');
   } finally {
     db.query = originalQuery;
     db.connect = originalConnect;

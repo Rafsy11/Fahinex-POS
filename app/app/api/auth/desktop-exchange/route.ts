@@ -27,7 +27,8 @@ interface GrantLookupRow {
   tenant_id: string;
   outlet_id: string;
   session_family_id: string;
-  is_usable: boolean;
+  used_at: string | Date | null;
+  is_expired: boolean;
   family_active: boolean;
   username: string;
   email: string | null;
@@ -108,7 +109,8 @@ export async function POST(req: Request) {
          g.tenant_id,
          g.outlet_id,
          g.session_family_id,
-         (g.used_at IS NULL AND g.expires_at > now()) AS is_usable,
+         g.used_at,
+         (g.expires_at <= now()) AS is_expired,
          EXISTS (
            SELECT 1
            FROM core.sessions s
@@ -145,16 +147,69 @@ export async function POST(req: Request) {
     );
 
     const row = grantRes.rows[0];
-    if (
-      !row ||
-      !row.is_usable ||
-      !row.family_active ||
-      !row.user_is_active ||
-      !row.membership_is_active ||
-      !row.outlet_is_active ||
-      !['active', 'trial', 'suspended'].includes(row.tenant_status) ||
-      (row.tenant_status === 'suspended' && row.membership_role !== 'owner')
-    ) {
+    let grantError: { code: string; message: string; status: number } | null = null;
+    if (!row) {
+      grantError = {
+        code: 'invalid_grant',
+        message: 'Kode autentikasi desktop tidak valid.',
+        status: 401,
+      };
+    } else if (row.used_at !== null) {
+      grantError = {
+        code: 'grant_already_used',
+        message: 'Kode autentikasi desktop sudah digunakan. Silakan coba masuk kembali.',
+        status: 401,
+      };
+    } else if (row.is_expired) {
+      grantError = {
+        code: 'grant_expired',
+        message: 'Kode autentikasi desktop sudah kedaluwarsa. Silakan coba masuk kembali.',
+        status: 401,
+      };
+    } else if (!row.family_active) {
+      grantError = {
+        code: 'session_revoked',
+        message: 'Sesi asal telah berakhir atau dicabut. Silakan masuk kembali.',
+        status: 401,
+      };
+    } else if (!row.user_is_active) {
+      grantError = {
+        code: 'account_disabled',
+        message: 'Akun Anda dinonaktifkan. Hubungi pemilik atau admin toko.',
+        status: 403,
+      };
+    } else if (!row.membership_is_active) {
+      grantError = {
+        code: 'membership_inactive',
+        message: 'Keanggotaan akun Anda di toko ini sedang dinonaktifkan. Hubungi pemilik toko.',
+        status: 403,
+      };
+    } else if (row.tenant_status === 'archived') {
+      grantError = {
+        code: 'tenant_archived',
+        message: 'Akun toko ini telah ditutup/diarsipkan.',
+        status: 403,
+      };
+    } else if (row.tenant_status === 'suspended' && row.membership_role !== 'owner') {
+      grantError = {
+        code: 'tenant_suspended',
+        message: 'Toko sedang ditangguhkan sementara. Hubungi pemilik toko atau admin Fahinex.',
+        status: 403,
+      };
+    } else if (!row.outlet_is_active) {
+      grantError = {
+        code: 'outlet_inactive',
+        message: 'Cabang aktif Anda sedang dinonaktifkan. Hubungi pemilik toko.',
+        status: 403,
+      };
+    }
+
+    if (grantError || !row) {
+      const failure = grantError ?? {
+        code: 'invalid_grant',
+        message: 'Kode autentikasi desktop tidak valid.',
+        status: 401,
+      };
       await client.query('ROLLBACK');
       inTx = false;
       void logAudit({
@@ -166,9 +221,9 @@ export async function POST(req: Request) {
         ip_address: ip,
         user_agent: userAgent,
         status: 'failed',
-        error_message: 'Invalid, expired, replayed, or inactive grant',
+        error_message: failure.code,
       });
-      return apiError('invalid_grant', 'Kode autentikasi desktop tidak valid atau kedaluwarsa.', 401);
+      return apiError(failure.code, failure.message, failure.status);
     }
 
     const subscription = evaluateTenantSubscription({

@@ -105,6 +105,22 @@ export async function POST(req: Request) {
       );
     }
 
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (!process.env.RESEND_API_KEY?.trim() || !process.env.EMAIL_FROM?.trim())
+    ) {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'email_service_unavailable',
+            message:
+              'Layanan reset password via email belum aktif. Hubungi pemilik toko atau dukungan Fahinex.',
+          },
+        },
+        { status: 503 }
+      );
+    }
+
     const lookup = await pool.query(
       `SELECT
          u.id,

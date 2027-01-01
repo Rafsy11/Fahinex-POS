@@ -11,6 +11,23 @@ const MAX_PASSWORD_LENGTH = 64;
 const PASSWORD_COMPLEXITY_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).+$/;
 const SHAKE_DURATION_MS = 450;
 const LIVE_ANNOUNCE_DELAY_MS = 450;
+const DEFAULT_LOCKOUT_SECONDS = 60;
+const LOCKOUT_TICK_MS = 1000;
+const REISSUE_TOKEN_ERROR_CODES = new Set([
+  'invalid_reset_token',
+  'reset_token_used',
+  'reset_token_expired',
+]);
+
+function getResetErrorFallback(status: number): string {
+  if (status >= 500) return 'Terjadi kesalahan pada server. Coba beberapa saat lagi.';
+  if (status === 429) {
+    return 'Terlalu banyak percobaan reset password. Tunggu beberapa saat lalu coba lagi.';
+  }
+  if (status === 403) return 'Akun Anda dinonaktifkan. Hubungi pemilik atau admin toko.';
+  if (status === 400) return 'Tautan reset tidak valid atau sudah kedaluwarsa.';
+  return 'Gagal memperbarui password. Silakan coba kembali.';
+}
 
 function getPasswordError(value: string): string {
   if (!value) return 'Password baru wajib diisi.';
@@ -36,6 +53,9 @@ function ResetPasswordFormInner() {
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [loading, setLoading] = useState(false);
   const [serverError, setServerError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [lockoutTotal, setLockoutTotal] = useState(0);
   const [shake, setShake] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -60,6 +80,21 @@ function ResetPasswordFormInner() {
       if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
     };
   }, [token]);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds(prev => {
+        if (prev <= 1) {
+          setServerError('');
+          setLockoutTotal(0);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, LOCKOUT_TICK_MS);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
 
   const triggerShake = useCallback(() => {
     setShake(false);
@@ -86,11 +121,12 @@ function ResetPasswordFormInner() {
   const handleSubmit = useCallback(
     async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      if (loading || !token) return;
+      if (loading || !token || lockoutSeconds > 0) return;
 
       setSubmitted(true);
       setTouched(true);
       setServerError('');
+      setErrorCode('');
 
       const nextErr = getPasswordError(newPassword);
       if (nextErr) {
@@ -107,7 +143,7 @@ function ResetPasswordFormInner() {
           body: JSON.stringify({ token, newPassword }),
         });
 
-        let data: { ok?: boolean; error?: { message?: string } | string } = {};
+        let data: { ok?: boolean; error?: { code?: string; message?: string } | string } = {};
         try {
           data = await res.json();
         } catch {
@@ -115,10 +151,20 @@ function ResetPasswordFormInner() {
         }
 
         if (!res.ok) {
+          const retryAfter = res.headers.get('Retry-After');
+          if (res.status === 429) {
+            const parsed = retryAfter ? parseInt(retryAfter, 10) : NaN;
+            const lockout = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOCKOUT_SECONDS;
+            setLockoutSeconds(lockout);
+            setLockoutTotal(lockout);
+          }
+
+          const nextCode = typeof data.error === 'object' ? (data.error?.code ?? '') : '';
           const message =
             typeof data.error === 'string'
               ? data.error
-              : data.error?.message || 'Tautan reset tidak valid atau sudah kedaluwarsa.';
+              : data.error?.message || getResetErrorFallback(res.status);
+          setErrorCode(nextCode);
           setServerError(message);
           triggerShake();
           return;
@@ -133,8 +179,12 @@ function ResetPasswordFormInner() {
         setLoading(false);
       }
     },
-    [token, newPassword, loading, router, triggerShake]
+    [token, newPassword, loading, lockoutSeconds, router, triggerShake]
   );
+
+  const lockoutProgressPct =
+    lockoutTotal > 0 ? Math.max(0, Math.min(100, Math.round((lockoutSeconds / lockoutTotal) * 100))) : 0;
+  const shouldOfferReissue = Boolean(errorCode && REISSUE_TOKEN_ERROR_CODES.has(errorCode));
 
   const describedBy = [
     'reset-password-hint',
@@ -235,12 +285,13 @@ function ResetPasswordFormInner() {
                     onChange={e => {
                       setNewPassword(e.target.value);
                       if (serverError) setServerError('');
+                      if (errorCode) setErrorCode('');
                     }}
                     onKeyDown={handleKeyState}
                     onKeyUp={handleKeyState}
                     onBlur={handleBlur}
                     placeholder="Masukkan password baru"
-                    disabled={loading}
+                    disabled={loading || lockoutSeconds > 0}
                     className="login-field-input w-full h-12 rounded-lg bg-transparent dark:bg-[#0D0E12] px-4 pr-12 text-base text-on-surface disabled:opacity-50"
                   />
                   <button
@@ -263,24 +314,62 @@ function ResetPasswordFormInner() {
                 )}
               </div>
 
-              {serverError && (
+              {lockoutSeconds > 0 && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-error-container text-on-error-container border border-error/25"
+                  className="flex flex-col gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-warning-container/80 text-on-warning-container border border-warning/30"
                 >
-                  <AlertCircle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{serverError}</span>
+                  <div className="flex items-center justify-between gap-2 font-medium">
+                    <span>Terlalu banyak percobaan</span>
+                    <span className="font-mono tabular-nums">{lockoutSeconds} detik</span>
+                  </div>
+                  {serverError && <p className="text-xs leading-relaxed">{serverError}</p>}
+                  <div
+                    role="progressbar"
+                    aria-valuenow={lockoutSeconds}
+                    aria-valuemin={0}
+                    aria-valuemax={lockoutTotal || lockoutSeconds}
+                    aria-label="Sisa waktu tunggu reset password"
+                    className="h-1 w-full rounded-full bg-black/20 overflow-hidden"
+                  >
+                    <div
+                      className="h-full bg-warning transition-[width] duration-700 ease-linear"
+                      style={{ width: `${lockoutProgressPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {serverError && lockoutSeconds <= 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-lg px-3.5 py-2.5 text-xs bg-error-container text-on-error-container border border-error/25"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertCircle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{serverError}</span>
+                  </div>
+                  {shouldOfferReissue && (
+                    <Link
+                      href="/forgot-password"
+                      className="self-start inline-flex items-center min-h-[max(2rem,var(--target-size))] px-1 -mx-1 rounded-md font-semibold text-primary dark:text-signal-teal hover:underline underline-offset-4"
+                    >
+                      Minta tautan reset baru
+                    </Link>
+                  )}
                 </div>
               )}
 
               <button
                 id="btn-reset-submit"
                 type="submit"
-                disabled={loading}
+                disabled={loading || lockoutSeconds > 0}
                 aria-busy={loading}
                 className="mt-1 w-full h-12 bg-primary hover:bg-primary-hover text-on-primary font-semibold text-sm sm:text-base rounded-lg px-4 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {loading ? (
+                {lockoutSeconds > 0 ? (
+                  <span className="font-mono tabular-nums">Tunggu {lockoutSeconds} detik</span>
+                ) : loading ? (
                   <>
                     <progress aria-label="Menyimpan password baru" className="login-spinner" />
                     <span>Menyimpan...</span>

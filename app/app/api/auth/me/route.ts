@@ -5,7 +5,7 @@ import { apiError } from '@/lib/api/response';
 import { DEFAULT_GRACE_DAYS, evaluateTenantSubscription } from '@/lib/saas/plans';
 
 export async function GET(req: Request) {
-  const { errorResponse, userId, userRole, tenantContext } = requireAuth(req);
+  const { errorResponse, userId, tenantContext } = requireAuth(req);
   if (errorResponse) return errorResponse;
 
   try {
@@ -118,15 +118,6 @@ export async function GET(req: Request) {
     });
   } catch (err) {
     console.error('auth/me GET error:', err);
-    return NextResponse.json({
-      id: userId,
-      role: userRole,
-      tenant_id: tenantContext.tenantId,
-      outlet_id: tenantContext.outletId,
-      features: {
-        ai_assistant: Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.AI_API_KEY?.trim()),
-        local_cups_print: process.env.ENABLE_LOCAL_CUPS_PRINT === 'true',
-      },
-    });
+    return apiError('service_unavailable', 'Gagal memuat profil sesi dari database. Coba kembali.', 503);
   }
 }

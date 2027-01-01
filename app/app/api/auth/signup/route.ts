@@ -225,13 +225,47 @@ export async function POST(req: Request) {
       if (inTx) {
         await client.query('ROLLBACK').catch(() => {});
       }
-      const pgCode = (txErr as { code?: string })?.code;
-      if (pgCode === '23505') {
+      const pgErr = txErr as { code?: string; constraint?: string; detail?: string };
+      if (pgErr?.code === '23505') {
+        const conflictTarget = `${pgErr.constraint ?? ''} ${pgErr.detail ?? ''}`.toLowerCase();
+        if (conflictTarget.includes('email')) {
+          return NextResponse.json(
+            {
+              error: {
+                code: 'email_already_registered',
+                message: 'Email sudah terdaftar. Silakan masuk ke akun Anda.',
+              },
+            },
+            { status: 409 }
+          );
+        }
+        if (conflictTarget.includes('slug')) {
+          return NextResponse.json(
+            {
+              error: {
+                code: 'slug_conflict',
+                message: 'Nama usaha sedang diproses/bentrok. Coba klik Daftar sekali lagi.',
+              },
+            },
+            { status: 409 }
+          );
+        }
+        if (conflictTarget.includes('username')) {
+          return NextResponse.json(
+            {
+              error: {
+                code: 'username_conflict',
+                message: 'Username otomatis bentrok. Silakan coba daftar kembali.',
+              },
+            },
+            { status: 409 }
+          );
+        }
         return NextResponse.json(
           {
             error: {
-              code: 'email_already_registered',
-              message: 'Email atau nama usaha sudah terdaftar. Silakan coba lagi atau masuk.',
+              code: 'conflict',
+              message: 'Data pendaftaran bentrok. Silakan coba kembali.',
             },
           },
           { status: 409 }

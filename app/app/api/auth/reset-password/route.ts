@@ -10,7 +10,12 @@ const RESET_PASSWORD_LIMIT = 10;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 64;
 const PASSWORD_COMPLEXITY_REGEX = /^(?=.*[A-Za-z])(?=.*\d).+$/;
-const INVALID_TOKEN_MESSAGE = 'Tautan reset tidak valid atau sudah kedaluwarsa.';
+const INVALID_TOKEN_MESSAGE = 'Tautan reset tidak valid.';
+const USED_TOKEN_MESSAGE =
+  'Tautan reset ini sudah digunakan atau digantikan permintaan baru. Minta tautan baru.';
+const EXPIRED_TOKEN_MESSAGE =
+  'Tautan reset sudah kedaluwarsa (berlaku 15 menit). Silakan minta tautan baru.';
+const ACCOUNT_DISABLED_MESSAGE = 'Akun Anda dinonaktifkan. Hubungi pemilik atau admin toko.';
 
 const resetPasswordSchema = z.object({
   token: z
@@ -88,7 +93,9 @@ export async function POST(req: Request) {
           id: string;
           user_id: string;
           tenant_id: string;
-          is_usable: boolean;
+          used_at: string | Date | null;
+          is_expired: boolean;
+          user_is_active: boolean;
         }
       | undefined;
     let revokedSessions = 0;
@@ -101,17 +108,55 @@ export async function POST(req: Request) {
            t.id,
            t.user_id,
            t.tenant_id,
-           (t.used_at IS NULL AND t.expires_at > now()) AS is_usable
+           t.used_at,
+           (t.expires_at <= now()) AS is_expired,
+           u.is_active AS user_is_active
          FROM core.password_reset_tokens t
          JOIN core.users u ON u.id = t.user_id
          WHERE t.token_hash = $1
-           AND u.is_active = true
          FOR UPDATE OF t`,
         [tokenHash]
       );
 
       tokenRow = selectRes.rows[0] as typeof tokenRow;
-      if (!tokenRow || !tokenRow.is_usable) {
+      let tokenError: { code: string; message: string; status: number; audit: string } | null = null;
+      if (!tokenRow) {
+        tokenError = {
+          code: 'invalid_reset_token',
+          message: INVALID_TOKEN_MESSAGE,
+          status: 400,
+          audit: 'Invalid reset token',
+        };
+      } else if (!tokenRow.user_is_active) {
+        tokenError = {
+          code: 'account_disabled',
+          message: ACCOUNT_DISABLED_MESSAGE,
+          status: 403,
+          audit: 'account_inactive',
+        };
+      } else if (tokenRow.used_at !== null) {
+        tokenError = {
+          code: 'reset_token_used',
+          message: USED_TOKEN_MESSAGE,
+          status: 400,
+          audit: 'Reset token already used',
+        };
+      } else if (tokenRow.is_expired) {
+        tokenError = {
+          code: 'reset_token_expired',
+          message: EXPIRED_TOKEN_MESSAGE,
+          status: 400,
+          audit: 'Reset token expired',
+        };
+      }
+
+      if (tokenError || !tokenRow) {
+        const failure = tokenError ?? {
+          code: 'invalid_reset_token',
+          message: INVALID_TOKEN_MESSAGE,
+          status: 400,
+          audit: 'Invalid reset token',
+        };
         await client.query('ROLLBACK');
         await logAudit({
           tenant_id: tokenRow?.tenant_id ?? null,
@@ -122,11 +167,11 @@ export async function POST(req: Request) {
           ip_address: ip,
           user_agent: userAgent,
           status: 'failed',
-          error_message: 'Invalid or expired reset token',
+          error_message: failure.audit,
         });
         return NextResponse.json(
-          { error: { code: 'invalid_reset_token', message: INVALID_TOKEN_MESSAGE } },
-          { status: 400 }
+          { error: { code: failure.code, message: failure.message } },
+          { status: failure.status }
         );
       }
 

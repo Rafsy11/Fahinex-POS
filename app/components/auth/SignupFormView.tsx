@@ -16,6 +16,20 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_COMPLEXITY_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).+$/;
 const SHAKE_DURATION_MS = 450;
 const LIVE_ANNOUNCE_DELAY_MS = 450;
+const DEFAULT_LOCKOUT_SECONDS = 60;
+const LOCKOUT_TICK_MS = 1000;
+
+function getSignupErrorFallback(status: number): string {
+  if (status >= 500) return 'Terjadi kesalahan pada server. Coba beberapa saat lagi.';
+  if (status === 429) {
+    return 'Terlalu banyak percobaan pendaftaran. Tunggu beberapa saat lalu coba lagi.';
+  }
+  if (status === 409) {
+    return 'Data pendaftaran bentrok. Periksa email atau coba klik Daftar kembali.';
+  }
+  if (status === 400) return 'Data pendaftaran tidak valid. Periksa kembali isian Anda.';
+  return 'Gagal membuat akun usaha. Periksa data Anda.';
+}
 
 function getFullNameError(value: string): string {
   const trimmed = value.trim();
@@ -77,6 +91,8 @@ export default function SignupFormView() {
   const [showPwd, setShowPwd] = useState(false);
   const [loading, setLoading] = useState(false);
   const [serverError, setServerError] = useState('');
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [lockoutTotal, setLockoutTotal] = useState(0);
   const [shake, setShake] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState({
@@ -112,6 +128,21 @@ export default function SignupFormView() {
     };
   }, []);
 
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds(prev => {
+        if (prev <= 1) {
+          setServerError('');
+          setLockoutTotal(0);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, LOCKOUT_TICK_MS);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
   const triggerShake = useCallback(() => {
     setShake(false);
     requestAnimationFrame(() => {
@@ -123,7 +154,7 @@ export default function SignupFormView() {
   const handleSubmit = useCallback(
     async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      if (loading) return;
+      if (loading || lockoutSeconds > 0) return;
 
       setSubmitted(true);
       setTouched({
@@ -181,7 +212,7 @@ export default function SignupFormView() {
           }),
         });
 
-        let data: { error?: { message?: string } | string } = {};
+        let data: { error?: { code?: string; message?: string } | string } = {};
         try {
           data = await res.json();
         } catch {
@@ -189,13 +220,22 @@ export default function SignupFormView() {
         }
 
         if (!res.ok) {
+          const retryAfter = res.headers.get('Retry-After');
+          if (res.status === 429) {
+            const parsed = retryAfter ? parseInt(retryAfter, 10) : NaN;
+            const lockout = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOCKOUT_SECONDS;
+            setLockoutSeconds(lockout);
+            setLockoutTotal(lockout);
+          }
+
+          const errorCode = typeof data.error === 'object' ? data.error?.code : undefined;
           const message =
             typeof data.error === 'string'
               ? data.error
-              : data.error?.message || 'Gagal membuat akun usaha. Periksa data Anda.';
+              : data.error?.message || getSignupErrorFallback(res.status);
           setServerError(message);
           triggerShake();
-          if (res.status === 409) {
+          if (errorCode === 'email_already_registered') {
             emailRef.current?.focus();
             emailRef.current?.select();
           }
@@ -212,8 +252,22 @@ export default function SignupFormView() {
         setLoading(false);
       }
     },
-    [fullName, storeName, email, password, acceptedTerms, loading, router, triggerShake, refreshSettings]
+    [
+      fullName,
+      storeName,
+      email,
+      password,
+      acceptedTerms,
+      loading,
+      lockoutSeconds,
+      router,
+      triggerShake,
+      refreshSettings,
+    ]
   );
+
+  const lockoutProgressPct =
+    lockoutTotal > 0 ? Math.max(0, Math.min(100, Math.round((lockoutSeconds / lockoutTotal) * 100))) : 0;
 
   return (
     <>
@@ -260,7 +314,7 @@ export default function SignupFormView() {
                     if (err) announcePolite(`Nama lengkap: ${err}`);
                   }}
                   placeholder="Budi Santoso"
-                  disabled={loading}
+                  disabled={loading || lockoutSeconds > 0}
                   className="login-field-input w-full h-10 rounded-lg bg-transparent dark:bg-[#0D0E12] px-3.5 text-sm sm:text-base text-on-surface disabled:opacity-50"
                 />
                 {fullNameError && (
@@ -299,7 +353,7 @@ export default function SignupFormView() {
                     if (err) announcePolite(`Nama usaha: ${err}`);
                   }}
                   placeholder="Kopi Senja Nusantara"
-                  disabled={loading}
+                  disabled={loading || lockoutSeconds > 0}
                   className="login-field-input w-full h-10 rounded-lg bg-transparent dark:bg-[#0D0E12] px-3.5 text-sm sm:text-base text-on-surface disabled:opacity-50"
                 />
                 {storeNameError && (
@@ -345,7 +399,7 @@ export default function SignupFormView() {
                   if (err) announcePolite(`Alamat email: ${err}`);
                 }}
                 placeholder="nama@usaha.com"
-                disabled={loading}
+                disabled={loading || lockoutSeconds > 0}
                 className="login-field-input w-full h-10 rounded-lg bg-transparent dark:bg-[#0D0E12] px-3.5 text-sm sm:text-base text-on-surface disabled:opacity-50"
               />
               {emailError && (
@@ -397,7 +451,7 @@ export default function SignupFormView() {
                     if (err) announcePolite(`Password baru: ${err}`);
                   }}
                   placeholder="Buat password akun Anda"
-                  disabled={loading}
+                  disabled={loading || lockoutSeconds > 0}
                   className="login-field-input w-full h-10 rounded-lg bg-transparent dark:bg-[#0D0E12] px-3.5 pr-12 text-sm sm:text-base text-on-surface disabled:opacity-50"
                 />
                 <button
@@ -444,7 +498,7 @@ export default function SignupFormView() {
                     if (!acceptedTerms && !submitted && !touched.acceptedTerms) return;
                     setTouched(prev => ({ ...prev, acceptedTerms: true }));
                   }}
-                  disabled={loading}
+                  disabled={loading || lockoutSeconds > 0}
                   className="mt-0.5 w-4 h-4 shrink-0 rounded accent-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
                 />
                 <div className="text-xs text-on-surface-variant leading-relaxed">
@@ -480,7 +534,33 @@ export default function SignupFormView() {
               )}
             </div>
 
-            {serverError && (
+            {lockoutSeconds > 0 && (
+              <div
+                role="alert"
+                className="flex flex-col gap-1.5 rounded-lg px-3 py-2 text-xs bg-warning-container/80 text-on-warning-container border border-warning/30"
+              >
+                <div className="flex items-center justify-between gap-2 font-medium">
+                  <span>Terlalu banyak percobaan</span>
+                  <span className="font-mono tabular-nums">{lockoutSeconds} detik</span>
+                </div>
+                {serverError && <p className="text-xs leading-relaxed">{serverError}</p>}
+                <div
+                  role="progressbar"
+                  aria-valuenow={lockoutSeconds}
+                  aria-valuemin={0}
+                  aria-valuemax={lockoutTotal || lockoutSeconds}
+                  aria-label="Sisa waktu tunggu pendaftaran"
+                  className="h-1 w-full rounded-full bg-black/20 overflow-hidden"
+                >
+                  <div
+                    className="h-full bg-warning transition-[width] duration-700 ease-linear"
+                    style={{ width: `${lockoutProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {serverError && lockoutSeconds <= 0 && (
               <div
                 role="alert"
                 className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs bg-error-container text-on-error-container border border-error/25"
@@ -493,11 +573,13 @@ export default function SignupFormView() {
             <button
               id="btn-signup-submit"
               type="submit"
-              disabled={loading}
+              disabled={loading || lockoutSeconds > 0}
               aria-busy={loading}
               className="mt-0.5 w-full h-10 bg-primary hover:bg-primary-hover text-on-primary font-semibold text-sm sm:text-base rounded-lg px-4 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {loading ? (
+              {lockoutSeconds > 0 ? (
+                <span className="font-mono tabular-nums">Tunggu {lockoutSeconds} detik</span>
+              ) : loading ? (
                 <>
                   <progress aria-label="Membuat akun usaha" className="login-spinner" />
                   <span>Membuat akun...</span>

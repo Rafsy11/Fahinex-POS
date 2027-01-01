@@ -41,7 +41,61 @@ interface VerifiedSessionContext {
   tenantId: string;
   outletId: string;
   accessAllowed: boolean;
+  subscriptionState: string;
 }
+
+type SessionFailureReason =
+  | 'session_expired'
+  | 'session_revoked'
+  | 'account_disabled'
+  | 'membership_inactive'
+  | 'tenant_suspended'
+  | 'tenant_archived'
+  | 'outlet_inactive';
+
+interface SessionFailureSpec {
+  code: SessionFailureReason;
+  status: 401 | 403;
+  message: string;
+}
+
+const SESSION_FAILURES: Record<SessionFailureReason, SessionFailureSpec> = {
+  session_expired: {
+    code: 'session_expired',
+    status: 401,
+    message: 'Sesi Anda telah berakhir atau dicabut. Silakan masuk kembali.',
+  },
+  session_revoked: {
+    code: 'session_revoked',
+    status: 401,
+    message: 'Hak akses atau cabang Anda berubah. Silakan masuk kembali.',
+  },
+  account_disabled: {
+    code: 'account_disabled',
+    status: 403,
+    message: 'Akun Anda dinonaktifkan. Hubungi pemilik atau admin toko.',
+  },
+  membership_inactive: {
+    code: 'membership_inactive',
+    status: 403,
+    message: 'Keanggotaan akun Anda di toko ini dinonaktifkan.',
+  },
+  tenant_suspended: {
+    code: 'tenant_suspended',
+    status: 403,
+    message: 'Toko sedang ditangguhkan sementara. Hubungi pemilik toko atau admin Fahinex.',
+  },
+  tenant_archived: {
+    code: 'tenant_archived',
+    status: 403,
+    message: 'Akun toko ini telah ditutup/diarsipkan.',
+  },
+  outlet_inactive: {
+    code: 'outlet_inactive',
+    status: 403,
+    message: 'Cabang aktif Anda sedang dinonaktifkan. Hubungi pemilik toko.',
+  },
+};
 
 async function verifyToken(token: string): Promise<Record<string, unknown> | null> {
   try {
@@ -151,6 +205,7 @@ export async function proxy(req: NextRequest) {
 
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   let verifiedSession: VerifiedSessionContext | null = null;
+  let sessionFailure: SessionFailureSpec | null = null;
 
   if (token) {
     const decoded = await verifyToken(token);
@@ -161,31 +216,41 @@ export async function proxy(req: NextRequest) {
              s.user_id,
              s.tenant_id,
              s.outlet_id,
+             (s.expires_at <= now()) AS session_expired,
+             u.is_active AS user_is_active,
+             m.is_active AS membership_is_active,
              m.role AS membership_role,
              t.plan_tier,
              t.status AS tenant_status,
              t.trial_ends_at,
              t.subscription_ends_at,
-             t.grace_days
+             t.grace_days,
+             o.is_active AS outlet_is_active
            FROM core.sessions s
-           JOIN core.users u ON u.id = s.user_id
-           JOIN core.tenant_memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id
-           JOIN core.tenants t ON t.id = s.tenant_id
-           JOIN core.outlets o ON o.id = s.outlet_id AND o.tenant_id = s.tenant_id
+           LEFT JOIN core.users u ON u.id = s.user_id
+           LEFT JOIN core.tenant_memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id
+           LEFT JOIN core.tenants t ON t.id = s.tenant_id
+           LEFT JOIN core.outlets o ON o.id = s.outlet_id AND o.tenant_id = s.tenant_id
            WHERE s.token_hash = $1
              AND s.user_id = $2
-             AND s.expires_at > now()
-             AND u.is_active = true
-             AND m.is_active = true
-             AND t.status IN ('active', 'trial', 'suspended')
-             AND (t.status IN ('active', 'trial') OR m.role = 'owner')
-             AND o.is_active = true
            LIMIT 1`,
           [createHash('sha256').update(token).digest('hex'), decoded.sub]
         );
 
         const row = session.rows[0];
-        if (row) {
+        if (!row || row.session_expired === true) {
+          sessionFailure = SESSION_FAILURES.session_expired;
+        } else if (row.user_is_active !== true) {
+          sessionFailure = SESSION_FAILURES.account_disabled;
+        } else if (row.membership_is_active !== true) {
+          sessionFailure = SESSION_FAILURES.membership_inactive;
+        } else if (row.tenant_status === 'archived') {
+          sessionFailure = SESSION_FAILURES.tenant_archived;
+        } else if (row.tenant_status === 'suspended' && row.membership_role !== 'owner') {
+          sessionFailure = SESSION_FAILURES.tenant_suspended;
+        } else if (row.outlet_is_active !== true) {
+          sessionFailure = SESSION_FAILURES.outlet_inactive;
+        } else {
           const tokenRole = String(decoded.role ?? '');
           const tokenTenantId = decoded.tenant_id ? String(decoded.tenant_id) : null;
           const tokenOutletId = decoded.outlet_id ? String(decoded.outlet_id) : null;
@@ -194,7 +259,9 @@ export async function proxy(req: NextRequest) {
           const tenantMatches = !tokenTenantId || row.tenant_id === tokenTenantId;
           const outletMatches = !tokenOutletId || row.outlet_id === tokenOutletId;
 
-          if (roleMatches && tenantMatches && outletMatches) {
+          if (!roleMatches || !tenantMatches || !outletMatches) {
+            sessionFailure = SESSION_FAILURES.session_revoked;
+          } else {
             const sub = evaluateTenantSubscription({
               status: row.tenant_status ? String(row.tenant_status) : null,
               plan_tier: row.plan_tier ? String(row.plan_tier) : null,
@@ -208,6 +275,7 @@ export async function proxy(req: NextRequest) {
               tenantId: String(row.tenant_id),
               outletId: String(row.outlet_id),
               accessAllowed: sub.access_allowed,
+              subscriptionState: sub.state,
             };
           }
         }
@@ -232,6 +300,14 @@ export async function proxy(req: NextRequest) {
 
   if (!verifiedSession) {
     if (pathname.startsWith('/api/')) {
+      if (sessionFailure) {
+        return applySecurityHeaders(
+          NextResponse.json(
+            { error: { code: sessionFailure.code, message: sessionFailure.message } },
+            { status: sessionFailure.status }
+          )
+        );
+      }
       return applySecurityHeaders(
         NextResponse.json(
           { error: { code: 'unauthorized', message: 'Sesi tidak valid atau telah berakhir.' } },
@@ -243,6 +319,9 @@ export async function proxy(req: NextRequest) {
     loginUrl.pathname = '/login';
     loginUrl.search = '';
     loginUrl.searchParams.set('next', pathname + req.nextUrl.search);
+    if (sessionFailure) {
+      loginUrl.searchParams.set('reason', sessionFailure.code);
+    }
     return applySecurityHeaders(NextResponse.redirect(loginUrl));
   }
 
@@ -251,6 +330,20 @@ export async function proxy(req: NextRequest) {
     pathname.startsWith('/api/') &&
     !EXPIRED_ALLOWED_API_PATHS.has(pathname)
   ) {
+    if (verifiedSession.subscriptionState === 'suspended') {
+      return applySecurityHeaders(
+        NextResponse.json(
+          {
+            error: {
+              code: 'tenant_suspended',
+              message:
+                'Toko Anda sedang ditangguhkan oleh admin Fahinex. Data tetap dapat diekspor.',
+            },
+          },
+          { status: 403 }
+        )
+      );
+    }
     return applySecurityHeaders(
       NextResponse.json(
         {

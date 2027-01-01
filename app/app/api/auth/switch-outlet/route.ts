@@ -39,17 +39,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await withTenantTransaction(tenantContext, async client => {
-      // 1. Verify active outlet belongs to current tenant (RLS-enforced)
-      const outletRes = await client.query<{ id: string; name: string; is_active: boolean }>(
-        'SELECT id, name, is_active FROM core.outlets WHERE id = $1 LIMIT 1',
-        [targetOutletId]
-      );
-      const targetOutlet = outletRes.rows[0];
-      if (!targetOutlet || !targetOutlet.is_active) {
-        return { kind: 'outlet_not_found' as const };
-      }
-
-      // 2. Verify active membership & role access to target outlet
+      // 1. Verify active membership first
       const userRes = await client.query<{
         username: string;
         full_name: string;
@@ -72,14 +62,26 @@ export async function POST(req: NextRequest) {
       );
       const member = userRes.rows[0];
       if (!member) {
-        return { kind: 'forbidden' as const };
+        return { kind: 'account_or_membership_inactive' as const };
       }
 
-      if (
-        member.membership_role !== 'owner' &&
-        member.membership_outlet_id !== targetOutlet.id
-      ) {
-        return { kind: 'forbidden' as const };
+      // 2. Check role/outlet authorization BEFORE probing target outlet status
+      const assignedOutletId = member.membership_outlet_id?.toLowerCase() ?? null;
+      if (member.membership_role !== 'owner' && assignedOutletId !== targetOutletId) {
+        return { kind: 'outlet_access_denied' as const };
+      }
+
+      // 3. Fetch target outlet (RLS-enforced) and distinguish missing vs inactive
+      const outletRes = await client.query<{ id: string; name: string; is_active: boolean }>(
+        'SELECT id, name, is_active FROM core.outlets WHERE id = $1 LIMIT 1',
+        [targetOutletId]
+      );
+      const targetOutlet = outletRes.rows[0];
+      if (!targetOutlet) {
+        return { kind: 'outlet_not_found' as const };
+      }
+      if (!targetOutlet.is_active) {
+        return { kind: 'outlet_inactive' as const };
       }
 
       // 3. Preserve remaining session lifetime & session_family_id when rotating token,
@@ -148,11 +150,25 @@ export async function POST(req: NextRequest) {
       };
     });
 
-    if (result.kind === 'outlet_not_found') {
-      return apiError('not_found', 'Cabang tujuan tidak ditemukan atau nonaktif.', 404);
+    if (result.kind === 'account_or_membership_inactive') {
+      return apiError(
+        'account_or_membership_inactive',
+        'Akun atau keanggotaan toko Anda sedang nonaktif.',
+        403
+      );
     }
-    if (result.kind === 'forbidden') {
-      return apiError('forbidden', 'Akun Anda tidak memiliki akses ke cabang tersebut.', 403);
+    if (result.kind === 'outlet_access_denied') {
+      return apiError(
+        'outlet_access_denied',
+        'Akun Anda tidak memiliki akses ke cabang tersebut.',
+        403
+      );
+    }
+    if (result.kind === 'outlet_not_found') {
+      return apiError('outlet_not_found', 'Cabang tujuan tidak ditemukan.', 404);
+    }
+    if (result.kind === 'outlet_inactive') {
+      return apiError('outlet_inactive', 'Cabang tujuan sedang dinonaktifkan.', 409);
     }
 
     void logAudit({

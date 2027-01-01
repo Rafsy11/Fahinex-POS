@@ -210,7 +210,7 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
       );
       assert.equal(String(desktopSessRow.rows[0]?.session_family_id), familyId);
 
-      // 5. Replay of same opaque code fails with 401
+      // 5. Replay of same opaque code fails with 401 grant_already_used
       const replayRes = await desktopExchangeRoute(
         new Request('http://localhost:3000/api/auth/desktop-exchange', {
           method: 'POST',
@@ -219,6 +219,7 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         })
       );
       assert.equal(replayRes.status, 401);
+      assert.equal((await replayRes.json()).error.code, 'grant_already_used');
 
       // 6. switch-outlet preserves session_family_id and revokes old-outlet sibling desktop session
       const switchRes = await switchOutletRoute(
@@ -324,10 +325,11 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         (await proxy(new NextRequest('http://localhost:3000/api/tenant/export', { headers: { cookie: expiredCookie } }))).status,
         200
       );
-      assert.equal(
-        (await proxy(new NextRequest('http://localhost:3000/api/products', { headers: { cookie: expiredCookie } }))).status,
-        402
+      const expiredProductsRes = await proxy(
+        new NextRequest('http://localhost:3000/api/products', { headers: { cookie: expiredCookie } })
       );
+      assert.equal(expiredProductsRes.status, 402);
+      assert.equal((await expiredProductsRes.json()).error.code, 'subscription_expired');
 
       const expiredCashierRes = await loginRoute(
         new Request('http://localhost:3000/api/auth/login', {
@@ -337,6 +339,7 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         })
       );
       assert.equal(expiredCashierRes.status, 402);
+      assert.equal((await expiredCashierRes.json()).error.code, 'subscription_expired');
 
       // Suspended tenant: owner restricted login allowed, cashier blocked
       await client.query(
@@ -356,10 +359,11 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         (await proxy(new NextRequest('http://localhost:3000/api/tenant/export', { headers: { cookie: suspendedCookie } }))).status,
         200
       );
-      assert.equal(
-        (await proxy(new NextRequest('http://localhost:3000/api/products', { headers: { cookie: suspendedCookie } }))).status,
-        402
+      const suspendedProductsRes = await proxy(
+        new NextRequest('http://localhost:3000/api/products', { headers: { cookie: suspendedCookie } })
       );
+      assert.equal(suspendedProductsRes.status, 403);
+      assert.equal((await suspendedProductsRes.json()).error.code, 'tenant_suspended');
 
       const suspendedCashierRes = await loginRoute(
         new Request('http://localhost:3000/api/auth/login', {
@@ -369,6 +373,7 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         })
       );
       assert.equal(suspendedCashierRes.status, 403);
+      assert.equal((await suspendedCashierRes.json()).error.code, 'tenant_suspended');
 
       // Archived tenant: owner blocked
       await client.query(
@@ -383,6 +388,7 @@ test('Migration 034 unified session family, opaque grant exchange, switch-outlet
         })
       );
       assert.equal(archivedOwnerRes.status, 403);
+      assert.equal((await archivedOwnerRes.json()).error.code, 'tenant_archived');
     });
 
     await t.test('/platform-admin page and API return 404 without env name leak when unconfigured', async () => {

@@ -231,6 +231,7 @@ test('forgot-password and reset-password enforce anti-enumeration, reissue inval
       })
     );
     assert.equal(oldTokenResetRes.status, 400);
+    assert.equal((await oldTokenResetRes.json()).error.code, 'reset_token_used');
 
     // 4. Expired token is rejected
     const expiredIssued = await issuePasswordResetToken(client, {
@@ -247,6 +248,18 @@ test('forgot-password and reset-password enforce anti-enumeration, reissue inval
       })
     );
     assert.equal(expiredRes.status, 400);
+    assert.equal((await expiredRes.json()).error.code, 'reset_token_expired');
+
+    // 4b. Unknown token is rejected with invalid_reset_token
+    const invalidRes = await resetPasswordRoute(
+      new Request('http://127.0.0.1:3000/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.8' },
+        body: JSON.stringify({ token: 'unknown_token_value_1234567890', newPassword: 'NewPassword99' }),
+      })
+    );
+    assert.equal(invalidRes.status, 400);
+    assert.equal((await invalidRes.json()).error.code, 'invalid_reset_token');
 
     // Re-issue a fresh valid token for weak-password & happy-path checks
     const freshIssued = await issuePasswordResetToken(client, {
@@ -304,7 +317,7 @@ test('forgot-password and reset-password enforce anti-enumeration, reissue inval
     );
     assert.equal(otherSessions.rows.length, 1, 'Other users sessions must remain untouched');
 
-    // 7. Single-use enforcement: reusing the consumed token fails with 400
+    // 7. Single-use enforcement: reusing the consumed token fails with 400 reset_token_used
     const replayRes = await resetPasswordRoute(
       new Request('http://127.0.0.1:3000/api/auth/reset-password', {
         method: 'POST',
@@ -313,6 +326,26 @@ test('forgot-password and reset-password enforce anti-enumeration, reissue inval
       })
     );
     assert.equal(replayRes.status, 400);
+    assert.equal((await replayRes.json()).error.code, 'reset_token_used');
+
+    // 7b. Production without email credentials fails closed with 503 email_service_unavailable
+    const envRecord = process.env as Record<string, string | undefined>;
+    const prevNodeEnv = envRecord.NODE_ENV;
+    envRecord.NODE_ENV = 'production';
+    try {
+      const unavailableRes = await forgotPasswordRoute(
+        new Request('http://127.0.0.1:3000/api/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.9' },
+          body: JSON.stringify({ email: 'tidakada@example.com' }),
+        })
+      );
+      assert.equal(unavailableRes.status, 503);
+      assert.equal((await unavailableRes.json()).error.code, 'email_service_unavailable');
+    } finally {
+      if (prevNodeEnv === undefined) delete envRecord.NODE_ENV;
+      else envRecord.NODE_ENV = prevNodeEnv;
+    }
 
     // 8. Audit trail records password_reset_complete without leaking raw token or password
     const completeAudit = await client.query(
