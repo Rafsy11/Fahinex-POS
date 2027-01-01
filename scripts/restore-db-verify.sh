@@ -23,14 +23,14 @@ fi
 
 DRILL_DB="pos_restore_drill_$(date +%s)_$$"
 cleanup() {
-  docker exec pos_postgres sh -c 'dropdb --if-exists -U "$POSTGRES_USER" "$1"' sh "$DRILL_DB" >/dev/null 2>&1 || true
+  docker exec "$PG_CONTAINER" sh -c 'dropdb --if-exists -U "$POSTGRES_USER" "$1"' sh "$DRILL_DB" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-docker exec pos_postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh "$DRILL_DB"
-docker exec -i pos_postgres sh -c 'pg_restore --exit-on-error --no-owner --no-privileges -U "$POSTGRES_USER" -d "$1"' sh "$DRILL_DB" < "$DUMP_FILE"
+docker exec "$PG_CONTAINER" sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh "$DRILL_DB"
+docker exec -i "$PG_CONTAINER" sh -c 'pg_restore --exit-on-error --no-owner --no-privileges -U "$POSTGRES_USER" -d "$1"' sh "$DRILL_DB" < "$DUMP_FILE"
 
-COUNTS="$(docker exec -i pos_postgres sh -c 'psql -U "$POSTGRES_USER" -d "$1" -At -v ON_ERROR_STOP=1' sh "$DRILL_DB" <<'SQL'
+COUNTS="$(docker exec -i "$PG_CONTAINER" sh -c 'psql -U "$POSTGRES_USER" -d "$1" -At -v ON_ERROR_STOP=1' sh "$DRILL_DB" <<'SQL'
 SELECT 'tenants=' || (SELECT count(*) FROM core.tenants)
     || ',products=' || (SELECT count(*) FROM warung.products)
     || ',sales=' || (SELECT count(*) FROM warung.sales);

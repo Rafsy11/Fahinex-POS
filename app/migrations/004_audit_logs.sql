@@ -31,6 +31,11 @@ COMMENT ON TABLE core.audit_logs IS 'Audit trail untuk semua aktivitas penting d
 COMMENT ON COLUMN core.audit_logs.action IS 'Jenis aksi: login_success, login_failed, product_create, sale_create, dll';
 COMMENT ON COLUMN core.audit_logs.metadata IS 'Data tambahan dalam format JSON';
 
--- Grant permissions
-GRANT SELECT, INSERT ON core.audit_logs TO pos_admin;
-GRANT USAGE, SELECT ON SEQUENCE core.audit_logs_id_seq TO pos_admin;
+-- Grant permissions (guarded for fresh SaaS databases using a custom POSTGRES_USER)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pos_admin') THEN
+    GRANT SELECT, INSERT ON core.audit_logs TO pos_admin;
+    GRANT USAGE, SELECT ON SEQUENCE core.audit_logs_id_seq TO pos_admin;
+  END IF;
+END $$;
