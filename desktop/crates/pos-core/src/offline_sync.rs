@@ -31,6 +31,20 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const BACKGROUND_SYNC_INTERVAL_SECS: u64 = 45;
 const CATALOG_SYNC_PAGE_SIZE: usize = 500;
 const MAX_CATALOG_SYNC_PAGES: usize = 100;
+const ERR_PREFIX_AUTH: &str = "AUTH:";
+const ERR_PREFIX_FORBIDDEN: &str = "FORBIDDEN:";
+const ERR_PREFIX_SUBSCRIPTION_EXPIRED: &str = "SUBSCRIPTION_EXPIRED:";
+const ERR_PREFIX_TENANT_SUSPENDED: &str = "TENANT_SUSPENDED:";
+const ERR_PREFIX_OFFLINE: &str = "OFFLINE:";
+const ERR_PREFIX_SERVER_ERROR: &str = "SERVER_ERROR:";
+const INTERNAL_ERROR_PREFIXES: &[&str] = &[
+    ERR_PREFIX_AUTH,
+    ERR_PREFIX_FORBIDDEN,
+    ERR_PREFIX_SUBSCRIPTION_EXPIRED,
+    ERR_PREFIX_TENANT_SUSPENDED,
+    ERR_PREFIX_OFFLINE,
+    ERR_PREFIX_SERVER_ERROR,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +54,8 @@ pub enum OfflineSyncStatus {
     Partial,
     ShiftRequired,
     AuthRequired,
+    Forbidden,
+    TenantSuspended,
     SubscriptionExpired,
     Offline,
     Error,
@@ -84,6 +100,8 @@ pub struct OfflineSyncLoginResult {
     pub catalog_expected_total: Option<usize>,
     #[serde(default)]
     pub catalog_incomplete: bool,
+    #[serde(default)]
+    pub subscription_blocked: bool,
     pub message: String,
 }
 
@@ -260,7 +278,7 @@ impl OfflineSyncEngine {
             .set("Content-Type", "application/json")
             .set("Accept", "application/json")
             .send_string(&body_str)
-            .map_err(|err| format_ureq_error("Login gagal", err))?;
+            .map_err(format_clean_ureq_error)?;
 
         let set_cookies: Vec<String> = resp
             .all("set-cookie")
@@ -270,13 +288,16 @@ impl OfflineSyncEngine {
         let token = extract_cookie_from_headers(&set_cookies, SESSION_COOKIE_NAME)
             .ok_or_else(|| "Server tidak mengirimkan cookie sesi pos_session.".to_string())?;
 
-        let login_body: LoginApiResponse = parse_json_response(resp, "Respons login server")?;
+        let login_body: LoginApiResponse = parse_json_response(resp, "Respons login server")
+            .map_err(|err| clean_auth_error(&err))?;
 
         let mut scope = login_body.user.and_then(|u| {
             user_info_to_scope(u, login_body.subscription.as_ref())
         });
         if scope.is_none() {
-            scope = Some(fetch_me_scope(&agent, &base_url, &token)?);
+            scope = Some(
+                fetch_me_scope(&agent, &base_url, &token).map_err(|err| clean_auth_error(&err))?,
+            );
         }
         let mut scope =
             scope.ok_or_else(|| "Metadata tenant/outlet tidak tersedia.".to_string())?;
@@ -287,8 +308,11 @@ impl OfflineSyncEngine {
 
         let pull = match self.pull_snapshot_with_token(&agent, &base_url, &token, &scope) {
             Ok(p) => p,
-            Err(err) if err.starts_with("SUBSCRIPTION_EXPIRED:") => {
-                scope.subscription_state = Some("expired".to_string());
+            Err(err)
+                if err.starts_with(ERR_PREFIX_SUBSCRIPTION_EXPIRED)
+                    || err.starts_with(ERR_PREFIX_TENANT_SUSPENDED) =>
+            {
+                apply_restricted_subscription_state(&mut scope, &err);
                 let _ = self.catalog.cache_snapshot(scope.clone(), vec![], vec![], None);
                 return Ok(OfflineSyncLoginResult {
                     ok: true,
@@ -297,16 +321,15 @@ impl OfflineSyncEngine {
                     discounts_synced: 0,
                     catalog_expected_total: None,
                     catalog_incomplete: false,
-                    message: err
-                        .trim_start_matches("SUBSCRIPTION_EXPIRED:")
-                        .trim()
-                        .to_string(),
+                    subscription_blocked: true,
+                    message: clean_auth_error(&err),
                 });
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(clean_auth_error(&err)),
         };
         scope.catalog_expected_total = pull.expected_total.map(|v| v as i64);
         scope.catalog_incomplete = pull.incomplete;
+        let subscription_blocked = is_blocked_subscription_state(scope.subscription_state.as_deref());
 
         let message = if pull.incomplete {
             match pull.expected_total {
@@ -333,6 +356,7 @@ impl OfflineSyncEngine {
             discounts_synced: pull.discounts_synced,
             catalog_expected_total: pull.expected_total,
             catalog_incomplete: pull.incomplete,
+            subscription_blocked,
             message,
         })
     }
@@ -367,7 +391,7 @@ impl OfflineSyncEngine {
             .set("Content-Type", "application/json")
             .set("Accept", "application/json")
             .send_string(&body_str)
-            .map_err(|err| format_ureq_error("Pertukaran grant desktop gagal", err))?;
+            .map_err(format_clean_ureq_error)?;
 
         let set_cookies: Vec<String> = resp
             .all("set-cookie")
@@ -378,11 +402,14 @@ impl OfflineSyncEngine {
             .ok_or_else(|| "Server tidak mengirimkan cookie sesi pos_session.".to_string())?;
 
         let exchange_body: DesktopExchangeApiResponse =
-            parse_json_response(resp, "Respons desktop-exchange server")?;
+            parse_json_response(resp, "Respons desktop-exchange server")
+                .map_err(|err| clean_auth_error(&err))?;
 
         let mut scope = exchange_body.into_scope();
         if scope.is_none() {
-            scope = Some(fetch_me_scope(&agent, &base_url, &token)?);
+            scope = Some(
+                fetch_me_scope(&agent, &base_url, &token).map_err(|err| clean_auth_error(&err))?,
+            );
         }
         let mut scope =
             scope.ok_or_else(|| "Metadata tenant/outlet tidak tersedia.".to_string())?;
@@ -395,6 +422,8 @@ impl OfflineSyncEngine {
             Ok(pull) => {
                 scope.catalog_expected_total = pull.expected_total.map(|v| v as i64);
                 scope.catalog_incomplete = pull.incomplete;
+                let subscription_blocked =
+                    is_blocked_subscription_state(scope.subscription_state.as_deref());
                 let message = if pull.incomplete {
                     match pull.expected_total {
                         Some(total) => format!(
@@ -419,12 +448,16 @@ impl OfflineSyncEngine {
                     discounts_synced: pull.discounts_synced,
                     catalog_expected_total: pull.expected_total,
                     catalog_incomplete: pull.incomplete,
+                    subscription_blocked,
                     message,
                 })
             }
-            Err(err) if err.starts_with("SUBSCRIPTION_EXPIRED:") => {
-                // Restricted owner login when tenant subscription has expired: persist active scope without catalog
-                scope.subscription_state = Some("expired".to_string());
+            Err(err)
+                if err.starts_with(ERR_PREFIX_SUBSCRIPTION_EXPIRED)
+                    || err.starts_with(ERR_PREFIX_TENANT_SUSPENDED) =>
+            {
+                // Restricted owner login when tenant subscription has expired or is suspended
+                apply_restricted_subscription_state(&mut scope, &err);
                 let _ = self.catalog.cache_snapshot(scope.clone(), vec![], vec![], None);
                 Ok(OfflineSyncLoginResult {
                     ok: true,
@@ -433,13 +466,11 @@ impl OfflineSyncEngine {
                     discounts_synced: 0,
                     catalog_expected_total: None,
                     catalog_incomplete: false,
-                    message: err
-                        .trim_start_matches("SUBSCRIPTION_EXPIRED:")
-                        .trim()
-                        .to_string(),
+                    subscription_blocked: true,
+                    message: clean_auth_error(&err),
                 })
             }
-            Err(err) => Err(err),
+            Err(err) => Err(clean_auth_error(&err)),
         }
     }
 
@@ -620,6 +651,7 @@ impl OfflineSyncEngine {
             .map_err(|err| format_ureq_error("Gagal membuka shift kasir", err))?;
 
         parse_json_response::<serde_json::Value>(resp, "Respons buka shift server")
+            .map_err(|err| strip_internal_prefix(&err).to_string())
     }
 
     /// Executes the authoritative single-flight FIFO outbox push followed by catalog pull.
@@ -737,28 +769,9 @@ impl OfflineSyncEngine {
         // Always verify token against /api/auth/me (never skip when local_scopes matches)
         let mut active_scope = match fetch_me_scope(&agent, &base_url, &token) {
             Ok(s) => s,
-            Err(err) if err.starts_with("SUBSCRIPTION_EXPIRED:") => {
-                return Ok(OfflineSyncReport::early(
-                    OfflineSyncStatus::SubscriptionExpired,
-                    0,
-                    0,
-                    0,
-                    err.trim_start_matches("SUBSCRIPTION_EXPIRED:")
-                        .trim()
-                        .to_string(),
-                ));
-            }
-            Err(err) if err.starts_with("AUTH:") => {
-                return Ok(OfflineSyncReport::early(
-                    OfflineSyncStatus::AuthRequired,
-                    0,
-                    0,
-                    0,
-                    err.trim_start_matches("AUTH:").trim().to_string(),
-                ));
-            }
             Err(err) => {
-                return Ok(OfflineSyncReport::early(OfflineSyncStatus::Offline, 0, 0, 0, err));
+                let (status, message) = classify_prefixed_error(&err, OfflineSyncStatus::Offline);
+                return Ok(OfflineSyncReport::early(status, 0, 0, 0, message));
             }
         };
 
@@ -812,6 +825,8 @@ impl OfflineSyncEngine {
         let mut synced_count = 0usize;
         let mut conflict_count = 0usize;
         let mut retried_count = 0usize;
+        let mut sale_server_error = false;
+        let mut last_retry_error: Option<String> = None;
 
         let first_candidate = outbox.next_fifo_candidate(&scope_key, &Utc::now().to_rfc3339())?;
         if first_candidate.is_some() {
@@ -836,6 +851,24 @@ impl OfflineSyncEngine {
                         msg,
                     ));
                 }
+                ShiftCheckOutcome::TenantSuspended(msg) => {
+                    return Ok(OfflineSyncReport::early(
+                        OfflineSyncStatus::TenantSuspended,
+                        0,
+                        0,
+                        0,
+                        msg,
+                    ));
+                }
+                ShiftCheckOutcome::Forbidden(msg) => {
+                    return Ok(OfflineSyncReport::early(
+                        OfflineSyncStatus::Forbidden,
+                        0,
+                        0,
+                        0,
+                        msg,
+                    ));
+                }
                 ShiftCheckOutcome::AuthRequired(msg) => {
                     return Ok(OfflineSyncReport::early(
                         OfflineSyncStatus::AuthRequired,
@@ -844,6 +877,9 @@ impl OfflineSyncEngine {
                         0,
                         msg,
                     ));
+                }
+                ShiftCheckOutcome::ServerError(msg) => {
+                    return Ok(OfflineSyncReport::early(OfflineSyncStatus::Error, 0, 0, 0, msg));
                 }
                 ShiftCheckOutcome::Offline(msg) => {
                     return Ok(OfflineSyncReport::early(OfflineSyncStatus::Offline, 0, 0, 0, msg));
@@ -874,6 +910,26 @@ impl OfflineSyncEngine {
                             msg,
                         ));
                     }
+                    SalePushOutcome::TenantSuspended(msg) => {
+                        outbox.pause_without_penalty(&candidate.checkout_key, &msg)?;
+                        return Ok(OfflineSyncReport::early(
+                            OfflineSyncStatus::TenantSuspended,
+                            synced_count,
+                            conflict_count,
+                            retried_count,
+                            msg,
+                        ));
+                    }
+                    SalePushOutcome::Forbidden(msg) => {
+                        outbox.pause_without_penalty(&candidate.checkout_key, &msg)?;
+                        return Ok(OfflineSyncReport::early(
+                            OfflineSyncStatus::Forbidden,
+                            synced_count,
+                            conflict_count,
+                            retried_count,
+                            msg,
+                        ));
+                    }
                     SalePushOutcome::AuthRequired(msg) => {
                         outbox.pause_without_penalty(&candidate.checkout_key, &msg)?;
                         return Ok(OfflineSyncReport::early(
@@ -894,9 +950,14 @@ impl OfflineSyncEngine {
                             msg,
                         ));
                     }
-                    SalePushOutcome::Retry(msg) => {
-                        outbox.mark_retry(&candidate.checkout_key, &msg)?;
+                    SalePushOutcome::Retry {
+                        message,
+                        is_server_error,
+                    } => {
+                        outbox.mark_retry(&candidate.checkout_key, &message)?;
                         retried_count += 1;
+                        sale_server_error |= is_server_error;
+                        last_retry_error = Some(message);
                         break;
                     }
                     SalePushOutcome::Conflict { code, message } => {
@@ -911,6 +972,7 @@ impl OfflineSyncEngine {
         }
 
         let pull_res = self.pull_snapshot_with_token(&agent, &base_url, &token, &active_scope);
+        let mut pull_is_server_error = false;
         let (catalog_refreshed, catalog_synced_count, catalog_expected_total, catalog_incomplete, pull_error) =
             match pull_res {
                 Ok(pull) => (
@@ -920,32 +982,39 @@ impl OfflineSyncEngine {
                     pull.incomplete,
                     None,
                 ),
-                Err(err) if err.starts_with("SUBSCRIPTION_EXPIRED:") => {
+                Err(err)
+                    if err.starts_with(ERR_PREFIX_SUBSCRIPTION_EXPIRED)
+                        || err.starts_with(ERR_PREFIX_TENANT_SUSPENDED)
+                        || err.starts_with(ERR_PREFIX_FORBIDDEN)
+                        || err.starts_with(ERR_PREFIX_AUTH) =>
+                {
+                    let (status, message) =
+                        classify_prefixed_error(&err, OfflineSyncStatus::Error);
                     return Ok(OfflineSyncReport::early(
-                        OfflineSyncStatus::SubscriptionExpired,
+                        status,
                         synced_count,
                         conflict_count,
                         retried_count,
-                        err.trim_start_matches("SUBSCRIPTION_EXPIRED:")
-                            .trim()
-                            .to_string(),
+                        message,
                     ));
                 }
-                Err(err) if err.starts_with("AUTH:") => {
-                    return Ok(OfflineSyncReport::early(
-                        OfflineSyncStatus::AuthRequired,
-                        synced_count,
-                        conflict_count,
-                        retried_count,
-                        err.trim_start_matches("AUTH:").trim().to_string(),
-                    ));
+                Err(err) => {
+                    pull_is_server_error = err.starts_with(ERR_PREFIX_SERVER_ERROR);
+                    (
+                        false,
+                        0,
+                        None,
+                        false,
+                        Some(strip_internal_prefix(&err).to_string()),
+                    )
                 }
-                Err(err) => (false, 0, None, false, Some(err)),
             };
 
         let status = if retried_count > 0 || (!catalog_refreshed && pull_error.is_some()) {
             if synced_count > 0 {
                 OfflineSyncStatus::Partial
+            } else if sale_server_error || pull_is_server_error {
+                OfflineSyncStatus::Error
             } else {
                 OfflineSyncStatus::Offline
             }
@@ -972,10 +1041,18 @@ impl OfflineSyncEngine {
                     "Katalog offline belum lengkap ({catalog_synced_count} produk). Sinkronkan ulang."
                 ),
             }
-        } else if synced_count > 0 || conflict_count > 0 {
-            format!(
-                "Sinkronisasi selesai: {synced_count} berhasil, {conflict_count} konflik, {retried_count} dijadwalkan ulang."
-            )
+        } else if synced_count > 0 || conflict_count > 0 || retried_count > 0 {
+            if synced_count == 0 && conflict_count == 0 && retried_count > 0 {
+                if let Some(ref retry_msg) = last_retry_error {
+                    format!("Sinkronisasi ditunda ({retried_count} dijadwalkan ulang): {retry_msg}")
+                } else {
+                    format!("Sinkronisasi ditunda: {retried_count} transaksi dijadwalkan ulang.")
+                }
+            } else {
+                format!(
+                    "Sinkronisasi selesai: {synced_count} berhasil, {conflict_count} konflik, {retried_count} dijadwalkan ulang."
+                )
+            }
         } else if catalog_refreshed {
             "Katalog dan pengaturan toko lokal berhasil diperbarui.".to_string()
         } else {
@@ -1372,7 +1449,10 @@ enum ShiftCheckOutcome {
     Open,
     ShiftRequired,
     SubscriptionExpired(String),
+    TenantSuspended(String),
+    Forbidden(String),
     AuthRequired(String),
+    ServerError(String),
     Offline(String),
 }
 
@@ -1388,21 +1468,28 @@ fn check_active_shift(agent: &ureq::Agent, base_url: &str, token: &str) -> Shift
         {
             Ok(data) if data.session.is_some() => ShiftCheckOutcome::Open,
             Ok(_) => ShiftCheckOutcome::ShiftRequired,
-            Err(err) => ShiftCheckOutcome::Offline(err),
+            Err(err) => ShiftCheckOutcome::ServerError(strip_internal_prefix(&err).to_string()),
         },
         Err(ureq::Error::Status(status, resp)) => {
             let (code, msg) = extract_api_error_message(resp, status);
-            if status == 402 || code == "subscription_expired" {
-                ShiftCheckOutcome::SubscriptionExpired(msg)
-            } else if status == 401 || status == 403 {
-                ShiftCheckOutcome::AuthRequired(msg)
-            } else {
-                ShiftCheckOutcome::Offline(msg)
-            }
+            classify_shift_http_error(status, &code, msg)
         }
-        Err(ureq::Error::Transport(err)) => {
-            ShiftCheckOutcome::Offline(format!("Server tidak dapat dijangkau: {err}"))
-        }
+        Err(ureq::Error::Transport(_)) => ShiftCheckOutcome::Offline(friendly_transport_message()),
+    }
+}
+
+fn classify_shift_http_error(status: u16, code: &str, msg: String) -> ShiftCheckOutcome {
+    let lower_code = code.trim().to_ascii_lowercase();
+    if status == 402 || lower_code == "subscription_expired" {
+        ShiftCheckOutcome::SubscriptionExpired(msg)
+    } else if status == 401 {
+        ShiftCheckOutcome::AuthRequired(msg)
+    } else if status == 403 && lower_code == "tenant_suspended" {
+        ShiftCheckOutcome::TenantSuspended(msg)
+    } else if status == 403 {
+        ShiftCheckOutcome::Forbidden(msg)
+    } else {
+        ShiftCheckOutcome::ServerError(msg)
     }
 }
 
@@ -1412,9 +1499,14 @@ enum SalePushOutcome {
         tx_code: Option<String>,
     },
     SubscriptionExpired(String),
+    TenantSuspended(String),
+    Forbidden(String),
     AuthRequired(String),
     ShiftRequired(String),
-    Retry(String),
+    Retry {
+        message: String,
+        is_server_error: bool,
+    },
     Conflict {
         code: String,
         message: String,
@@ -1431,7 +1523,12 @@ fn post_sale_entry(
     let body = ApiSaleRequest::from_payload(&entry.payload);
     let body_str = match serde_json::to_string(&body) {
         Ok(s) => s,
-        Err(err) => return SalePushOutcome::Retry(format!("Gagal serialisasi payload sale: {err}")),
+        Err(err) => {
+            return SalePushOutcome::Retry {
+                message: format!("Gagal serialisasi payload sale: {err}"),
+                is_server_error: true,
+            };
+        }
     };
 
     match agent
@@ -1458,46 +1555,52 @@ fn post_sale_entry(
             let (code, message) = extract_api_error_message(resp, status);
             classify_sale_http_error(status, &code, message)
         }
-        Err(ureq::Error::Transport(err)) => {
-            SalePushOutcome::Retry(format!("Koneksi terputus: {err}"))
-        }
+        Err(ureq::Error::Transport(_)) => SalePushOutcome::Retry {
+            message: friendly_transport_message(),
+            is_server_error: false,
+        },
     }
 }
 
 fn classify_sale_http_error(status: u16, code: &str, message: String) -> SalePushOutcome {
-    if status == 402 || code == "subscription_expired" {
+    let lower_code = code.trim().to_ascii_lowercase();
+    if status == 402 || lower_code == "subscription_expired" {
         return SalePushOutcome::SubscriptionExpired(message);
     }
     if status == 401 {
         return SalePushOutcome::AuthRequired(message);
     }
     if status == 403 {
-        let lower_code = code.trim().to_ascii_lowercase();
-        let lower_msg = message.to_lowercase();
-        let is_auth_403 = matches!(
+        if lower_code == "tenant_suspended" {
+            return SalePushOutcome::TenantSuspended(message);
+        }
+        if matches!(
             lower_code.as_str(),
             "unauthorized" | "session_expired" | "invalid_token" | "auth_required"
-        ) || (lower_code.is_empty()
-            && (lower_msg.contains("sesi")
-                || lower_msg.contains("login")
-                || lower_msg.contains("token")));
-        if is_auth_403 {
+        ) {
             return SalePushOutcome::AuthRequired(message);
         }
-        return SalePushOutcome::Conflict {
-            code: if code.is_empty() {
-                "http_403".to_string()
-            } else {
-                code.to_string()
-            },
-            message,
-        };
+        if matches!(
+            lower_code.as_str(),
+            "discount_limit_exceeded" | "feature_disabled"
+        ) {
+            return SalePushOutcome::Conflict {
+                code: lower_code,
+                message,
+            };
+        }
+        return SalePushOutcome::Forbidden(message);
     }
     if status == 400 || status == 409 || status == 422 {
-        if code == "checkout_in_progress" {
-            return SalePushOutcome::Retry(message);
+        if lower_code == "checkout_in_progress" {
+            return SalePushOutcome::Retry {
+                message,
+                is_server_error: true,
+            };
         }
-        if code == "shift_required" || message.to_lowercase().contains("membuka sesi kasir") {
+        if lower_code == "shift_required"
+            || message.to_lowercase().contains("membuka sesi kasir")
+        {
             return SalePushOutcome::ShiftRequired(message);
         }
         return SalePushOutcome::Conflict {
@@ -1509,7 +1612,117 @@ fn classify_sale_http_error(status: u16, code: &str, message: String) -> SalePus
             message,
         };
     }
-    SalePushOutcome::Retry(message)
+    SalePushOutcome::Retry {
+        message,
+        is_server_error: true,
+    }
+}
+
+fn friendly_transport_message() -> String {
+    "Tidak dapat terhubung ke server. Periksa koneksi jaringan atau alamat server.".to_string()
+}
+
+fn is_blocked_subscription_state(state: Option<&str>) -> bool {
+    matches!(
+        state.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("expired" | "suspended")
+    )
+}
+
+fn apply_restricted_subscription_state(scope: &mut LocalScopeInput, err: &str) {
+    if err.starts_with(ERR_PREFIX_TENANT_SUSPENDED) {
+        scope.subscription_state = Some("suspended".to_string());
+        return;
+    }
+    let current = scope
+        .subscription_state
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase());
+    if current.as_deref() != Some("suspended") {
+        scope.subscription_state = Some("expired".to_string());
+    }
+}
+
+fn strip_internal_prefix(msg: &str) -> &str {
+    let trimmed = msg.trim();
+    for prefix in INTERNAL_ERROR_PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
+fn clean_auth_error(err: &str) -> String {
+    let mut text = strip_internal_prefix(err).trim();
+    loop {
+        if let Some(rest) = text.strip_prefix("Login gagal:") {
+            text = rest.trim();
+        } else if let Some(rest) = text.strip_prefix("Pertukaran grant desktop gagal:") {
+            text = rest.trim();
+        } else {
+            break;
+        }
+    }
+    strip_internal_prefix(text).to_string()
+}
+
+fn classify_prefixed_error(err: &str, fallback: OfflineSyncStatus) -> (OfflineSyncStatus, String) {
+    let trimmed = err.trim();
+    if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_SUBSCRIPTION_EXPIRED) {
+        (OfflineSyncStatus::SubscriptionExpired, rest.trim().to_string())
+    } else if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_TENANT_SUSPENDED) {
+        (OfflineSyncStatus::TenantSuspended, rest.trim().to_string())
+    } else if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_FORBIDDEN) {
+        (OfflineSyncStatus::Forbidden, rest.trim().to_string())
+    } else if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_AUTH) {
+        (OfflineSyncStatus::AuthRequired, rest.trim().to_string())
+    } else if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_SERVER_ERROR) {
+        (OfflineSyncStatus::Error, rest.trim().to_string())
+    } else if let Some(rest) = trimmed.strip_prefix(ERR_PREFIX_OFFLINE) {
+        (OfflineSyncStatus::Offline, rest.trim().to_string())
+    } else {
+        (fallback, trimmed.to_string())
+    }
+}
+
+fn looks_like_html(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("<!doctype")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.starts_with("<body")
+        || lower.starts_with("<?xml")
+        || lower.starts_with("<title")
+        || lower.contains("<html")
+        || lower.contains("<body")
+        || lower.contains("</html>")
+        || lower.contains("</body>")
+        || lower.contains("</head>")
+        || lower.contains("</script>")
+}
+
+fn fallback_status_message(status: u16, code: &str) -> String {
+    let lower_code = code.trim().to_ascii_lowercase();
+    match status {
+        401 => "Sesi telah berakhir atau belum terautentikasi. Silakan login ulang.".to_string(),
+        402 => "Langganan toko telah berakhir. Perpanjang langganan untuk melanjutkan.".to_string(),
+        403 if lower_code == "tenant_suspended" => {
+            "Akun toko sedang ditangguhkan sementara. Hubungi administrator.".to_string()
+        }
+        403 => "Akses ditolak. Akun ini tidak memiliki izin untuk tindakan tersebut.".to_string(),
+        404 => "Endpoint server tidak ditemukan (HTTP 404). Periksa konfigurasi URL server."
+            .to_string(),
+        429 => "Terlalu banyak permintaan ke server (HTTP 429). Coba lagi beberapa saat lagi."
+            .to_string(),
+        502 | 503 | 504 | 522 | 524 => format!(
+            "Server sedang tidak tersedia atau gangguan gateway (HTTP {status}). Coba lagi beberapa saat lagi."
+        ),
+        500..=599 => format!(
+            "Terjadi gangguan pada server (HTTP {status}). Coba lagi beberapa saat lagi."
+        ),
+        _ => format!("Server merespons HTTP {status}."),
+    }
 }
 
 fn parse_json_response<T: serde::de::DeserializeOwned>(
@@ -1518,45 +1731,72 @@ fn parse_json_response<T: serde::de::DeserializeOwned>(
 ) -> Result<T, String> {
     let raw = resp
         .into_string()
-        .map_err(|err| format!("{label} gagal dibaca: {err}"))?;
-    serde_json::from_str::<T>(&raw).map_err(|err| format!("{label} tidak valid: {err}"))
+        .map_err(|err| format!("{ERR_PREFIX_SERVER_ERROR} {label} gagal dibaca: {err}"))?;
+    serde_json::from_str::<T>(&raw).map_err(|err| {
+        if looks_like_html(&raw) {
+            format!("{ERR_PREFIX_SERVER_ERROR} {label} mengembalikan halaman HTML, bukan JSON.")
+        } else {
+            format!("{ERR_PREFIX_SERVER_ERROR} {label} tidak valid: {err}")
+        }
+    })
+}
+
+fn classify_pull_http_error(prefix: &str, status: u16, code: &str, msg: String) -> String {
+    let lower_code = code.trim().to_ascii_lowercase();
+    if status == 402 || lower_code == "subscription_expired" {
+        format!("{ERR_PREFIX_SUBSCRIPTION_EXPIRED} {msg}")
+    } else if status == 401 {
+        format!("{ERR_PREFIX_AUTH} {msg}")
+    } else if status == 403 && lower_code == "tenant_suspended" {
+        format!("{ERR_PREFIX_TENANT_SUSPENDED} {msg}")
+    } else if status == 403 {
+        format!("{ERR_PREFIX_FORBIDDEN} {msg}")
+    } else {
+        format!("{ERR_PREFIX_SERVER_ERROR} {prefix}: {msg}")
+    }
 }
 
 fn classify_pull_error(prefix: &str, err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(status, resp) => {
             let (code, msg) = extract_api_error_message(resp, status);
-            if status == 402 || code == "subscription_expired" {
-                format!("SUBSCRIPTION_EXPIRED: {msg}")
-            } else if status == 401 || status == 403 {
-                format!("AUTH: {msg}")
-            } else {
-                format!("{prefix}: {msg}")
-            }
+            classify_pull_http_error(prefix, status, &code, msg)
         }
-        ureq::Error::Transport(t) => format!("{prefix} (jaringan): {t}"),
+        ureq::Error::Transport(_) => {
+            format!("{ERR_PREFIX_OFFLINE} {prefix}: {}", friendly_transport_message())
+        }
+    }
+}
+
+fn format_clean_ureq_error(err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(status, resp) => {
+            let (_, msg) = extract_api_error_message(resp, status);
+            clean_auth_error(&msg)
+        }
+        ureq::Error::Transport(_) => friendly_transport_message(),
     }
 }
 
 fn format_ureq_error(prefix: &str, err: ureq::Error) -> String {
-    match err {
-        ureq::Error::Status(status, resp) => {
-            let (_, msg) = extract_api_error_message(resp, status);
-            format!("{prefix}: {msg}")
-        }
-        ureq::Error::Transport(t) => format!("{prefix}: tidak dapat terhubung ke server ({t})"),
+    let msg = format_clean_ureq_error(err);
+    let trimmed_prefix = prefix.trim();
+    if trimmed_prefix.is_empty() {
+        msg
+    } else {
+        format!("{trimmed_prefix}: {msg}")
     }
 }
 
-fn extract_api_error_message(resp: ureq::Response, status: u16) -> (String, String) {
-    let raw_text = resp.into_string().unwrap_or_default();
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw_text) {
+fn parse_api_error_body(raw_text: &str, status: u16) -> (String, String) {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw_text) {
         let code = json
             .get("error")
             .and_then(|e| e.get("code"))
             .and_then(|v| v.as_str())
             .or_else(|| json.get("code").and_then(|v| v.as_str()))
             .unwrap_or("")
+            .trim()
             .to_string();
 
         let message = json
@@ -1567,21 +1807,44 @@ fn extract_api_error_message(resp: ureq::Response, status: u16) -> (String, Stri
             })
             .or_else(|| json.get("message").and_then(|v| v.as_str()))
             .unwrap_or("")
+            .trim()
             .to_string();
 
-        if !message.is_empty() {
-            return (code, message);
+        let resolved_code = if code.is_empty() {
+            format!("http_{status}")
+        } else {
+            code.clone()
+        };
+
+        if !message.is_empty() && !looks_like_html(&message) {
+            return (resolved_code, message);
         }
+        return (resolved_code, fallback_status_message(status, &code));
+    }
+
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() || looks_like_html(trimmed) || status >= 500 || status == 429 {
+        return (
+            format!("http_{status}"),
+            fallback_status_message(status, ""),
+        );
+    }
+    if matches!(status, 401 | 402 | 403 | 404) {
+        return (
+            format!("http_{status}"),
+            fallback_status_message(status, ""),
+        );
     }
 
     (
         format!("http_{status}"),
-        if raw_text.trim().is_empty() {
-            format!("Server merespons HTTP {status}.")
-        } else {
-            format!("HTTP {status}: {}", raw_text.trim())
-        },
+        format!("HTTP {status}: {trimmed}"),
     )
+}
+
+fn extract_api_error_message(resp: ureq::Response, status: u16) -> (String, String) {
+    let raw_text = resp.into_string().unwrap_or_default();
+    parse_api_error_body(&raw_text, status)
 }
 
 fn user_info_to_scope(
@@ -3525,7 +3788,7 @@ mod tests {
             .sync_now(&server.base_url, Some("t-pf:o-pf"))
             .expect("sync should return report");
         assert!(!report.catalog_refreshed);
-        assert_eq!(report.status, OfflineSyncStatus::Offline);
+        assert_eq!(report.status, OfflineSyncStatus::Error);
 
         let preserved = catalog
             .lookup_barcode("t-pf:o-pf", "899EXISTING")
@@ -3756,6 +4019,297 @@ mod tests {
         // Logout wipes thumbnail cache directory completely
         let _ = engine.logout(Some(&server.base_url)).expect("logout");
         assert!(!thumbs_dir.exists());
+
+        drop(catalog);
+        drop(engine);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_api_error_strips_html_for_502_503_522_and_returns_clean_status_messages() {
+        for status in [502u16, 503, 522] {
+            let html = format!("<!DOCTYPE html><html><head><title>{status} Bad Gateway</title></head><body><h1>Error {status}</h1></body></html>");
+            let (code, msg) = parse_api_error_body(&html, status);
+            assert_eq!(code, format!("http_{status}"));
+            assert!(!msg.to_lowercase().contains("<html"));
+            assert!(!msg.to_lowercase().contains("<body"));
+            assert!(msg.contains(&status.to_string()));
+        }
+
+        let (_, m401) = parse_api_error_body("not-json", 401);
+        assert!(!m401.contains("not-json"));
+        let (_, m402) = parse_api_error_body("<html>pay</html>", 402);
+        assert!(!m402.to_lowercase().contains("<html"));
+        let (_, m403) = parse_api_error_body("<html>forbidden</html>", 403);
+        assert!(!m403.to_lowercase().contains("<html"));
+        let (_, m404) = parse_api_error_body("<html>missing</html>", 404);
+        assert!(m404.contains("404"));
+        let (_, m429) = parse_api_error_body("rate limit raw text", 429);
+        assert!(m429.contains("429"));
+    }
+
+    #[test]
+    fn http_status_classification_separates_403_rbac_suspended_401_402_5xx_429_and_transport() {
+        let p401 = classify_pull_http_error("Pull", 401, "unauthorized", "Sesi habis".to_string());
+        assert_eq!(
+            classify_prefixed_error(&p401, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::AuthRequired
+        );
+        let p402 = classify_pull_http_error(
+            "Pull",
+            402,
+            "subscription_expired",
+            "Langganan berakhir".to_string(),
+        );
+        assert_eq!(
+            classify_prefixed_error(&p402, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::SubscriptionExpired
+        );
+        let p403_susp = classify_pull_http_error(
+            "Pull",
+            403,
+            "tenant_suspended",
+            "Toko ditangguhkan".to_string(),
+        );
+        assert_eq!(
+            classify_prefixed_error(&p403_susp, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::TenantSuspended
+        );
+        let p403_rbac = classify_pull_http_error(
+            "Pull",
+            403,
+            "forbidden",
+            "Tidak punya izin".to_string(),
+        );
+        assert_eq!(
+            classify_prefixed_error(&p403_rbac, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::Forbidden
+        );
+        let p500 = classify_pull_http_error("Pull", 500, "http_500", "Server error".to_string());
+        assert_eq!(
+            classify_prefixed_error(&p500, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::Error
+        );
+        let p429 = classify_pull_http_error("Pull", 429, "http_429", "Terlalu cepat".to_string());
+        assert_eq!(
+            classify_prefixed_error(&p429, OfflineSyncStatus::Offline).0,
+            OfflineSyncStatus::Error
+        );
+
+        assert!(matches!(
+            classify_shift_http_error(403, "forbidden", "Ditolak".to_string()),
+            ShiftCheckOutcome::Forbidden(_)
+        ));
+        assert!(matches!(
+            classify_shift_http_error(403, "tenant_suspended", "Ditangguhkan".to_string()),
+            ShiftCheckOutcome::TenantSuspended(_)
+        ));
+        assert!(matches!(
+            classify_shift_http_error(401, "unauthorized", "Sesi habis".to_string()),
+            ShiftCheckOutcome::AuthRequired(_)
+        ));
+        assert!(matches!(
+            classify_shift_http_error(402, "subscription_expired", "Habis".to_string()),
+            ShiftCheckOutcome::SubscriptionExpired(_)
+        ));
+        assert!(matches!(
+            classify_shift_http_error(500, "http_500", "Err".to_string()),
+            ShiftCheckOutcome::ServerError(_)
+        ));
+        assert!(matches!(
+            classify_shift_http_error(429, "http_429", "Rate".to_string()),
+            ShiftCheckOutcome::ServerError(_)
+        ));
+
+        assert!(matches!(
+            classify_sale_http_error(403, "tenant_suspended", "Ditangguhkan".to_string()),
+            SalePushOutcome::TenantSuspended(_)
+        ));
+        assert!(matches!(
+            classify_sale_http_error(403, "forbidden", "Izin ditolak".to_string()),
+            SalePushOutcome::Forbidden(_)
+        ));
+        assert!(matches!(
+            classify_sale_http_error(500, "http_500", "Err".to_string()),
+            SalePushOutcome::Retry {
+                is_server_error: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_sale_http_error(429, "http_429", "Rate".to_string()),
+            SalePushOutcome::Retry {
+                is_server_error: true,
+                ..
+            }
+        ));
+
+        // Ensure real sync_now maps 403 RBAC to Forbidden, 403 tenant_suspended to TenantSuspended,
+        // and 429 to Error (not Offline) while never leaking internal prefixes.
+        let dir = unique_temp_dir("status-matrix");
+        let (catalog, engine, _) = setup_engine(&dir);
+        let mode = Arc::new(Mutex::new("rbac"));
+        let mode_srv = mode.clone();
+        let server = MockServer::start(move |method, path, _headers, _body| {
+            if method == "GET" && path == "/api/auth/me" {
+                let current = *mode_srv.lock().unwrap();
+                return match current {
+                    "rbac" => MockResponse::json(
+                        403,
+                        serde_json::json!({"error": {"code": "forbidden", "message": "Izin ditolak"}}),
+                    ),
+                    "suspended" => MockResponse::json(
+                        403,
+                        serde_json::json!({"error": {"code": "tenant_suspended", "message": "Toko ditangguhkan"}}),
+                    ),
+                    "rate_limit" => MockResponse::json(
+                        429,
+                        serde_json::json!({"error": {"code": "rate_limited", "message": "Terlalu banyak permintaan"}}),
+                    ),
+                    "html_502" => MockResponse {
+                        status: 502,
+                        headers: vec![("Content-Type".to_string(), "text/html".to_string())],
+                        body: "<html><body>502 Bad Gateway</body></html>".to_string(),
+                        body_bytes: None,
+                    },
+                    _ => MockResponse::json(404, serde_json::json!({})),
+                };
+            }
+            MockResponse::json(404, serde_json::json!({}))
+        });
+
+        let scope = LocalScopeInput {
+            scope_key: "t-sm:o-sm".to_string(),
+            tenant_id: "t-sm".to_string(),
+            outlet_id: "o-sm".to_string(),
+            tenant_name: "Toko".to_string(),
+            outlet_name: "Utama".to_string(),
+            user_id: "u-sm".to_string(),
+            username: "kasir".to_string(),
+            full_name: "Kasir".to_string(),
+            user_role: "cashier".to_string(),
+            last_synced_at: None,
+            is_active: true,
+            user_email: None,
+            plan_tier: None,
+            plan_label: None,
+            subscription_state: None,
+            catalog_expected_total: None,
+            catalog_incomplete: false,
+        };
+        engine.store_session("tok-sm", &server.base_url, &scope).unwrap();
+
+        let r_rbac = engine.sync_now(&server.base_url, Some("t-sm:o-sm")).unwrap();
+        assert_eq!(r_rbac.status, OfflineSyncStatus::Forbidden);
+        assert_eq!(serde_json::to_string(&r_rbac.status).unwrap(), "\"forbidden\"");
+        assert!(!r_rbac.message.contains("FORBIDDEN:"));
+
+        *mode.lock().unwrap() = "suspended";
+        let r_susp = engine.sync_now(&server.base_url, Some("t-sm:o-sm")).unwrap();
+        assert_eq!(r_susp.status, OfflineSyncStatus::TenantSuspended);
+        assert_eq!(
+            serde_json::to_string(&r_susp.status).unwrap(),
+            "\"tenant_suspended\""
+        );
+        assert!(!r_susp.message.contains("TENANT_SUSPENDED:"));
+
+        *mode.lock().unwrap() = "rate_limit";
+        let r_429 = engine.sync_now(&server.base_url, Some("t-sm:o-sm")).unwrap();
+        assert_eq!(r_429.status, OfflineSyncStatus::Error);
+        assert!(!r_429.message.contains("SERVER_ERROR:"));
+
+        *mode.lock().unwrap() = "html_502";
+        let r_502 = engine.sync_now(&server.base_url, Some("t-sm:o-sm")).unwrap();
+        assert_eq!(r_502.status, OfflineSyncStatus::Error);
+        assert!(!r_502.message.to_lowercase().contains("<html"));
+
+        drop(catalog);
+        drop(engine);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn owner_login_suspended_preserves_state_sets_blocked_and_never_leaks_prefixes() {
+        let dir = unique_temp_dir("owner-suspended");
+        let (catalog, engine, _) = setup_engine(&dir);
+
+        let scenario = Arc::new(Mutex::new("login_suspended"));
+        let scenario_srv = scenario.clone();
+        let server = MockServer::start(move |method, path, _headers, _body| {
+            let current = *scenario_srv.lock().unwrap();
+            if method == "POST" && path == "/api/auth/login" {
+                if current == "login_fail_401" {
+                    return MockResponse::json(
+                        401,
+                        serde_json::json!({"error": {"code": "invalid_credentials", "message": "Login gagal: PIN salah"}}),
+                    );
+                }
+                let mut resp = MockResponse::json(
+                    200,
+                    serde_json::json!({
+                        "user": {
+                            "id": "u-own",
+                            "username": "owner",
+                            "full_name": "Owner Toko",
+                            "role": "owner",
+                            "tenant_id": "t-own",
+                            "outlet_id": "o-own",
+                            "tenant_name": "Toko Owner",
+                            "outlet_name": "Pusat"
+                        },
+                        "subscription": {
+                            "plan_tier": "pro",
+                            "plan_label": "Pro",
+                            "state": "suspended"
+                        }
+                    }),
+                );
+                resp.headers.push((
+                    "Set-Cookie".to_string(),
+                    "pos_session=owner-susp-tok; Path=/; HttpOnly".to_string(),
+                ));
+                return resp;
+            }
+            if method == "GET" && path.starts_with("/api/products") {
+                return if current == "login_suspended" {
+                    MockResponse::json(
+                        402,
+                        serde_json::json!({"error": {"code": "subscription_expired", "message": "Akun toko ditangguhkan."}}),
+                    )
+                } else {
+                    MockResponse::json(
+                        403,
+                        serde_json::json!({"error": {"code": "tenant_suspended", "message": "Tenant ditangguhkan."}}),
+                    )
+                };
+            }
+            MockResponse::json(404, serde_json::json!({}))
+        });
+
+        let res_402 = engine
+            .login(&server.base_url, "owner", "123456")
+            .expect("restricted owner login on 402 should succeed");
+        assert!(res_402.ok);
+        assert!(res_402.subscription_blocked);
+        assert_eq!(res_402.scope.subscription_state.as_deref(), Some("suspended"));
+        assert!(!res_402.message.contains("SUBSCRIPTION_EXPIRED:"));
+
+        *scenario.lock().unwrap() = "login_suspended_403";
+        let res_403 = engine
+            .login(&server.base_url, "owner", "123456")
+            .expect("restricted owner login on 403 tenant_suspended should succeed");
+        assert!(res_403.ok);
+        assert!(res_403.subscription_blocked);
+        assert_eq!(res_403.scope.subscription_state.as_deref(), Some("suspended"));
+        assert!(!res_403.message.contains("TENANT_SUSPENDED:"));
+
+        *scenario.lock().unwrap() = "login_fail_401";
+        let err = engine
+            .login(&server.base_url, "owner", "wrong")
+            .expect_err("invalid login should fail");
+        assert!(!err.starts_with("Login gagal:"));
+        assert!(!err.contains("AUTH:"));
+        assert_eq!(err, "PIN salah");
 
         drop(catalog);
         drop(engine);

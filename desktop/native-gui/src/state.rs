@@ -1919,6 +1919,9 @@ impl AppState {
                             conflict_count: 0,
                             retried_count: 0,
                             catalog_refreshed: false,
+                            catalog_synced_count: 0,
+                            catalog_expected_total: None,
+                            catalog_incomplete: false,
                             message: String::new(),
                         }),
                     },
@@ -2291,8 +2294,10 @@ fn is_sync_error_status(status: OfflineSyncStatus) -> bool {
         status,
         OfflineSyncStatus::Error
             | OfflineSyncStatus::AuthRequired
+            | OfflineSyncStatus::Forbidden
             | OfflineSyncStatus::ShiftRequired
             | OfflineSyncStatus::SubscriptionExpired
+            | OfflineSyncStatus::TenantSuspended
     )
 }
 

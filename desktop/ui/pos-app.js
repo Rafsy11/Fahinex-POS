@@ -50,6 +50,7 @@
     thumbCache: new Map(),
     searchResults: [],
     searchSelectedIdx: -1,
+    searchError: null,
     browseAllOpen: false,
     cart: [],
     heldCarts: [],
@@ -619,7 +620,8 @@
     }
 
     var reconciled = [];
-    var skipped = 0;
+    var skippedOutOfStock = 0;
+    var skippedUnpriced = 0;
     for (var idx = 0; idx < rawItems.length; idx += 1) {
       var item = rawItems[idx];
       if (!item || !item.name) continue;
@@ -627,7 +629,7 @@
       if (item.is_manual) {
         var manualPrice = Math.max(0, Math.round(Number(item.price || item.basePrice || 0)));
         if (manualPrice <= 0) {
-          skipped += 1;
+          skippedUnpriced += 1;
           continue;
         }
         reconciled.push({
@@ -668,8 +670,12 @@
       if (matched) {
         var sellPrice = Number(matched.sell_price);
         var effStock = Math.max(0, Math.floor(Number(matched.effective_stock || 0)));
-        if (!Number.isFinite(sellPrice) || sellPrice <= 0 || effStock <= 0) {
-          skipped += 1;
+        if (!Number.isFinite(sellPrice) || sellPrice <= 0) {
+          skippedUnpriced += 1;
+          continue;
+        }
+        if (effStock <= 0) {
+          skippedOutOfStock += 1;
           continue;
         }
         var clampedQty = Math.min(qty, effStock);
@@ -693,7 +699,7 @@
       } else {
         var fallbackPrice = Number(item.basePrice != null ? item.basePrice : item.base_price != null ? item.base_price : item.price || 0);
         if (!Number.isFinite(fallbackPrice) || fallbackPrice <= 0) {
-          skipped += 1;
+          skippedUnpriced += 1;
           continue;
         }
         var maxStock = typeof item.maxStock === 'number'
@@ -702,7 +708,7 @@
             ? Math.max(0, Math.floor(item.max_stock))
             : null;
         if (maxStock !== null && maxStock <= 0) {
-          skipped += 1;
+          skippedOutOfStock += 1;
           continue;
         }
         var safeQty = maxStock !== null ? Math.min(qty, maxStock) : qty;
@@ -721,7 +727,23 @@
         });
       }
     }
-    return { items: reconciled, skipped: skipped };
+    return {
+      items: reconciled,
+      skipped: skippedOutOfStock + skippedUnpriced,
+      skippedOutOfStock: skippedOutOfStock,
+      skippedUnpriced: skippedUnpriced,
+    };
+  }
+
+  function formatSkippedItemsSummary(rec) {
+    var parts = [];
+    if (rec && rec.skippedOutOfStock > 0) {
+      parts.push(rec.skippedOutOfStock + ' stok habis');
+    }
+    if (rec && rec.skippedUnpriced > 0) {
+      parts.push(rec.skippedUnpriced + ' harga kosong');
+    }
+    return parts.join(', ');
   }
 
   function getCartSubtotal() {
@@ -858,7 +880,7 @@
         renderCart();
         if (rec.skipped > 0) {
           showToast(
-            'Transaksi "' + entry.label + '" dipulihkan (' + rec.skipped + ' item dilewati karena stok habis/harga kosong).',
+            'Transaksi "' + entry.label + '" dipulihkan (' + formatSkippedItemsSummary(rec) + ' dilewati).',
             'warning'
           );
         } else {
@@ -1535,6 +1557,7 @@
   function hideSearchDropdown() {
     state.searchResults = [];
     state.searchSelectedIdx = -1;
+    state.searchError = null;
     state.browseAllOpen = false;
     if (el.searchDropdown) el.searchDropdown.classList.add('hidden');
     if (el.searchInput) el.searchInput.setAttribute('aria-expanded', 'false');
@@ -1544,8 +1567,45 @@
   function renderSearchDropdown() {
     if (!el.searchDropdown || !el.searchDropdownList) return;
     var query = el.searchInput.value.trim();
+    if (state.searchError === 'unpaired' || state.searchError === 'error') {
+      el.searchDropdown.classList.remove('hidden');
+      el.searchInput.setAttribute('aria-expanded', 'true');
+      if (el.btnToggleBarcodeDropdown) el.btnToggleBarcodeDropdown.setAttribute('aria-expanded', 'true');
+      if (el.searchDropdownTitle) {
+        el.searchDropdownTitle.textContent =
+          state.searchError === 'unpaired' ? 'Belum terhubung' : 'Pencarian gagal';
+      }
+      var errBox = document.createElement('div');
+      errBox.className = 'search-option';
+      errBox.setAttribute('aria-disabled', 'true');
+      var errLeft = document.createElement('div');
+      errLeft.className = 'search-option-left';
+      var errTitle = document.createElement('div');
+      errTitle.style.fontWeight = '600';
+      errTitle.style.fontSize = '0.75rem';
+      errTitle.style.overflowWrap = 'anywhere';
+      errTitle.textContent =
+        state.searchError === 'unpaired'
+          ? 'Belum terhubung ke akun toko'
+          : 'Gagal membaca katalog lokal';
+      var errSub = document.createElement('div');
+      errSub.className = 'search-option-meta';
+      errSub.textContent =
+        state.searchError === 'unpaired'
+          ? 'Login melalui menu Sinkron untuk mencari katalog, atau gunakan Item Manual (Alt+N).'
+          : 'Terjadi kesalahan saat mencari produk lokal. Coba ulangi atau sinkronkan ulang data.';
+      errLeft.appendChild(errTitle);
+      errLeft.appendChild(errSub);
+      errBox.appendChild(errLeft);
+      el.searchDropdownList.replaceChildren(errBox);
+      return;
+    }
+
     var showEmptyHint =
-      !state.browseAllOpen && query.length >= KASIR_SEARCH_MIN_CHARS && state.searchResults.length === 0;
+      !state.searchError &&
+      !state.browseAllOpen &&
+      query.length >= KASIR_SEARCH_MIN_CHARS &&
+      state.searchResults.length === 0;
 
     if (state.searchResults.length === 0 && !showEmptyHint) {
       el.searchDropdown.classList.add('hidden');
@@ -1650,15 +1710,16 @@
   }
 
   async function querySearchDropdown(query, forceBrowse) {
-    if (!state.paired) {
-      state.searchResults = [];
-      state.searchSelectedIdx = -1;
-      renderSearchDropdown();
-      return;
-    }
     var trimmed = String(query || '').trim();
     if (!forceBrowse && trimmed.length < KASIR_SEARCH_MIN_CHARS) {
       hideSearchDropdown();
+      return;
+    }
+    if (!state.paired) {
+      state.searchResults = [];
+      state.searchSelectedIdx = -1;
+      state.searchError = 'unpaired';
+      renderSearchDropdown();
       return;
     }
     var invoke = getInvoke();
@@ -1669,11 +1730,14 @@
         query: trimmed,
         limit: KASIR_DROPDOWN_LIMIT,
       });
+      state.searchError = null;
       state.searchResults = Array.isArray(rows) ? rows : [];
       state.searchSelectedIdx = state.searchResults.length > 0 && !forceBrowse ? 0 : -1;
       renderSearchDropdown();
     } catch (e) {
       state.searchResults = [];
+      state.searchSelectedIdx = -1;
+      state.searchError = 'error';
       renderSearchDropdown();
     }
   }
@@ -2384,7 +2448,13 @@
         hideSearchDropdown();
         await refreshCatalog('');
       } else {
-        showToast('Barcode "' + code + '" tidak ditemukan di katalog lokal.', 'warning');
+        var catalogIncomplete = Boolean(state.activeScope && state.activeScope.catalog_incomplete);
+        showToast(
+          catalogIncomplete
+            ? 'Barcode tidak ada di katalog lokal (sinkron katalog belum lengkap). Sinkronkan ulang saat online.'
+            : 'Barcode "' + code + '" tidak ditemukan di katalog lokal.',
+          'warning'
+        );
       }
     } catch (err) {
       showToast('Gagal memproses scan barcode: ' + String(err), 'error');
@@ -2597,8 +2667,18 @@
         state.paired && state.activeScope
           ? state.activeScope.outlet_name || state.activeScope.outlet_id || 'Terhubung'
           : 'Belum terhubung';
+      var subState = String((state.activeScope && state.activeScope.subscription_state) || '')
+        .trim()
+        .toLowerCase();
+      var subLabel =
+        subState === 'suspended'
+          ? ' · Akun ditangguhkan'
+          : subState === 'expired'
+            ? ' · Langganan berakhir'
+            : '';
       el.syncScopeLabel.textContent =
         scopeLabel +
+        subLabel +
         (state.authRequired
           ? ' (Login ulang diperlukan)'
           : state.hasSyncSession
@@ -2782,6 +2862,31 @@
     }
   }
 
+  function cleanSyncLoginError(err) {
+    var msg = String(err || '').trim();
+    var prefixes = [
+      'AUTH:',
+      'FORBIDDEN:',
+      'SUBSCRIPTION_EXPIRED:',
+      'TENANT_SUSPENDED:',
+      'OFFLINE:',
+      'SERVER_ERROR:',
+      'Login sinkronisasi gagal:',
+      'Login gagal:',
+    ];
+    var changed = true;
+    while (changed && msg) {
+      changed = false;
+      for (var i = 0; i < prefixes.length; i += 1) {
+        if (msg.indexOf(prefixes[i]) === 0) {
+          msg = msg.slice(prefixes[i].length).trim();
+          changed = true;
+        }
+      }
+    }
+    return msg || 'Terjadi kesalahan saat login sinkronisasi.';
+  }
+
   async function handleSyncLogin(event) {
     event.preventDefault();
     var invoke = getInvoke();
@@ -2799,20 +2904,31 @@
       state.authRequired = false;
       el.syncPin.value = '';
       el.syncStatusMessage.textContent = '';
+      var subState = String((res && res.scope && res.scope.subscription_state) || '')
+        .trim()
+        .toLowerCase();
+      var isRestricted = Boolean(
+        (res && res.subscription_blocked) || subState === 'expired' || subState === 'suspended'
+      );
       await loadBootstrap((res.scope && res.scope.scope_key) || null);
       await refreshOutboxDialog();
       showDialogOrToast(
         el.outboxDialog,
         el.outboxDialogStatus,
-        res.message || 'Perangkat berhasil dipasangkan dan katalog disinkronkan.',
-        'success'
+        (res && res.message) ||
+          (subState === 'suspended'
+            ? 'Login berhasil, tetapi akun toko sedang ditangguhkan.'
+            : subState === 'expired'
+              ? 'Login berhasil, tetapi masa aktif langganan telah berakhir.'
+              : 'Perangkat berhasil dipasangkan dan katalog disinkronkan.'),
+        isRestricted ? 'warning' : 'success'
       );
     } catch (err) {
       el.syncStatusMessage.textContent = '';
       showDialogOrToast(
         el.outboxDialog,
         el.outboxDialogStatus,
-        'Login sinkronisasi gagal: ' + String(err),
+        'Login sinkronisasi gagal: ' + cleanSyncLoginError(err),
         'error'
       );
     } finally {
@@ -2832,7 +2948,8 @@
     try {
       var report = await invoke('offline_sync_now', { scopeKey: state.scopeKey });
       el.syncStatusMessage.textContent = '';
-      if (report && report.status === 'shift_required') {
+      var status = report && report.status;
+      if (status === 'shift_required') {
         if (el.shiftRequiredNotice) el.shiftRequiredNotice.classList.remove('hidden');
         showDialogOrToast(
           el.outboxDialog,
@@ -2840,7 +2957,7 @@
           (report && report.message) || 'Buka shift kasir di Mode Online terlebih dahulu.',
           'warning'
         );
-      } else if (report && report.status === 'auth_required') {
+      } else if (status === 'auth_required') {
         state.authRequired = true;
         state.hasSyncSession = false;
         el.syncLoginForm.classList.remove('hidden');
@@ -2850,12 +2967,55 @@
           (report && report.message) || 'Silakan login ulang untuk melanjutkan sinkronisasi.',
           'warning'
         );
-      } else if (report && report.status === 'subscription_expired') {
+      } else if (status === 'subscription_expired') {
         var expMsg =
           (report && report.message) ||
           'Masa aktif langganan berakhir. Antrean transaksi tetap aman di perangkat ini — perpanjang langganan untuk melanjutkan sinkronisasi.';
         showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, expMsg, 'warning');
-      } else if (report && report.status === 'synced') {
+      } else if (status === 'tenant_suspended') {
+        var suspMsg =
+          (report && report.message) ||
+          'Akun toko sedang ditangguhkan sementara. Antrean transaksi tetap aman di perangkat ini.';
+        showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, suspMsg, 'warning');
+      } else if (status === 'forbidden') {
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) ||
+            'Akses ditolak. Akun ini tidak memiliki izin untuk sinkronisasi tersebut.',
+          'error'
+        );
+      } else if (status === 'partial') {
+        var syncedCnt = Number((report && report.synced_count) || 0);
+        var conflictCnt = Number((report && report.conflict_count) || 0);
+        var retriedCnt = Number((report && report.retried_count) || 0);
+        var partialMsg =
+          report && report.catalog_incomplete && syncedCnt === 0 && conflictCnt === 0
+            ? report.message || 'Katalog offline belum lengkap. Silakan sinkronkan ulang.'
+            : 'Sinkronisasi sebagian: ' +
+              syncedCnt +
+              ' berhasil, ' +
+              conflictCnt +
+              ' konflik' +
+              (retriedCnt > 0 ? ', ' + retriedCnt + ' dijadwalkan ulang' : '') +
+              (report && report.catalog_incomplete ? ' (katalog belum lengkap)' : '') +
+              '.';
+        showDialogOrToast(el.outboxDialog, el.outboxDialogStatus, partialMsg, 'warning');
+      } else if (status === 'offline') {
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Tidak dapat terhubung ke server. Periksa koneksi jaringan.',
+          'warning'
+        );
+      } else if (status === 'error') {
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Terjadi gangguan pada server saat sinkronisasi.',
+          'error'
+        );
+      } else if (status === 'synced') {
         state.authRequired = false;
         showDialogOrToast(
           el.outboxDialog,
@@ -2864,6 +3024,13 @@
             ? report.synced_count + ' transaksi berhasil disinkronkan.'
             : (report && report.message) || 'Sinkronisasi selesai.',
           'success'
+        );
+      } else if (status === 'idle') {
+        showDialogOrToast(
+          el.outboxDialog,
+          el.outboxDialogStatus,
+          (report && report.message) || 'Tidak ada antrean transaksi yang perlu disinkronkan.',
+          'info'
         );
       } else if (report && report.catalog_incomplete) {
         showDialogOrToast(
@@ -2893,7 +3060,7 @@
       showDialogOrToast(
         el.outboxDialog,
         el.outboxDialogStatus,
-        'Sinkronisasi gagal: ' + String(err),
+        'Sinkronisasi gagal: ' + cleanSyncLoginError(err),
         'error'
       );
     } finally {
@@ -3334,8 +3501,38 @@
         if (payload && payload.status === 'auth_required') {
           state.authRequired = true;
           state.hasSyncSession = false;
+          showToast(
+            payload.message || 'Sesi sinkronisasi berakhir. Silakan login ulang.',
+            'warning'
+          );
         } else if (payload && payload.status === 'shift_required') {
-          showToast('Buka shift kasir di Mode Online untuk menyinkronkan antrean.', 'warning');
+          showToast(
+            payload.message || 'Buka shift kasir di Mode Online untuk menyinkronkan antrean.',
+            'warning'
+          );
+        } else if (payload && payload.status === 'subscription_expired') {
+          showToast(
+            payload.message ||
+              'Masa aktif langganan berakhir. Antrean transaksi tetap aman di perangkat ini.',
+            'warning'
+          );
+        } else if (payload && payload.status === 'tenant_suspended') {
+          showToast(
+            payload.message ||
+              'Akun toko sedang ditangguhkan sementara. Antrean transaksi tetap aman di perangkat ini.',
+            'warning'
+          );
+        } else if (payload && payload.status === 'forbidden') {
+          showToast(
+            payload.message ||
+              'Akses ditolak. Akun ini tidak memiliki izin untuk sinkronisasi.',
+            'error'
+          );
+        } else if (payload && payload.status === 'error') {
+          showToast(
+            payload.message || 'Terjadi gangguan server saat sinkronisasi latar belakang.',
+            'error'
+          );
         }
         if (!editingCartInput) {
           void loadBootstrap(state.scopeKey);
@@ -3620,7 +3817,7 @@
       if (rec.items.length === 0) {
         if (rec.skipped > 0) {
           showToast(
-            'Keranjang online tidak dapat dipulihkan karena stok habis atau harga belum ditetapkan.',
+            'Keranjang online tidak dapat dipulihkan (' + formatSkippedItemsSummary(rec) + ').',
             'warning'
           );
         }
@@ -3638,7 +3835,7 @@
       renderCart();
       showToast(
         rec.skipped > 0
-          ? 'Keranjang aktif (' + rec.items.length + ' item) dipulihkan; ' + rec.skipped + ' item dilewati.'
+          ? 'Keranjang aktif (' + rec.items.length + ' item) dipulihkan; ' + formatSkippedItemsSummary(rec) + ' dilewati.'
           : 'Keranjang aktif (' + rec.items.length + ' item) dipulihkan dari Mode Online.',
         rec.skipped > 0 ? 'warning' : 'info'
       );

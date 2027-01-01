@@ -96,7 +96,76 @@
   var secondaryDisplayOpen = false;
   var kioskPinConfigured = false;
   var THEME_STORAGE_KEY = 'theme';
+  var OFFLINE_FALLBACK_DELAY_MS = 1500;
   var isDirty = false;
+
+  function formatDesktopIpcError(err, context) {
+    var raw = '';
+    if (err && typeof err === 'object' && typeof err.message === 'string') {
+      raw = err.message;
+    } else if (err !== null && err !== undefined) {
+      raw = String(err);
+    }
+    raw = raw.replace(/^Error:\s*/i, '').trim();
+    var lower = raw.toLowerCase();
+
+    if (context === 'kiosk_pin_set' || context === 'kiosk_pin_clear') {
+      if (lower.indexOf('terlalu banyak percobaan') !== -1 || lower.indexOf('terkunci') !== -1) {
+        return raw;
+      }
+      if (
+        lower.indexOf('pin keluar kiosk salah') !== -1 ||
+        lower.indexOf('pin salah') !== -1 ||
+        lower.indexOf('tidak cocok') !== -1 ||
+        lower.indexOf('invalid pin') !== -1
+      ) {
+        return raw.toLowerCase().indexOf('salah') !== -1
+          ? raw
+          : 'PIN Kiosk saat ini salah. Silakan coba lagi.';
+      }
+      if (
+        lower.indexOf('belum dikonfigurasi') !== -1 ||
+        lower.indexOf('belum diatur') !== -1 ||
+        lower.indexOf('tidak ditemukan') !== -1
+      ) {
+        return context === 'kiosk_pin_clear'
+          ? 'PIN Kiosk belum diatur sebelumnya.'
+          : raw || 'PIN Kiosk belum diatur. Atur PIN baru saat mode kiosk nonaktif.';
+      }
+      if (lower.indexOf('vault') !== -1 || lower.indexOf('keyring') !== -1) {
+        return 'Vault kunci sistem tidak dapat diakses. Pastikan akses keyring OS aktif.';
+      }
+      return raw || 'Gagal memproses PIN Kiosk.';
+    }
+
+    if (context === 'print' || context === 'drawer') {
+      if (
+        lower.indexOf('busy') !== -1 ||
+        lower.indexOf('in use') !== -1 ||
+        lower.indexOf('sedang digunakan') !== -1 ||
+        lower.indexOf('access is denied') !== -1 ||
+        lower.indexOf('permission denied') !== -1
+      ) {
+        return 'Port atau printer sedang sibuk/digunakan aplikasi lain. Tutup aplikasi terkait lalu coba lagi.';
+      }
+      if (
+        lower.indexOf('timed out') !== -1 ||
+        lower.indexOf('timeout') !== -1 ||
+        lower.indexOf('connection refused') !== -1 ||
+        lower.indexOf('unreachable') !== -1 ||
+        lower.indexOf('offline') !== -1 ||
+        lower.indexOf('no such file') !== -1 ||
+        lower.indexOf('cannot find') !== -1 ||
+        lower.indexOf('not found') !== -1 ||
+        lower.indexOf('tidak ditemukan') !== -1
+      ) {
+        return 'Printer offline atau port tidak ditemukan. Periksa daya, kabel, atau pilihan port printer.';
+      }
+      return raw || (context === 'drawer' ? 'Perintah buka laci kasir gagal.' : 'Gagal mengirim uji cetak.');
+    }
+
+    return raw || 'Terjadi kesalahan pada perangkat desktop.';
+  }
 
   function showToast(message, tone) {
     if (window.FahinexToast && typeof window.FahinexToast.show === 'function') {
@@ -533,14 +602,45 @@
         }
         return;
       }
-      var code = health && health.status ? 'HTTP ' + health.status : '';
-      setStatus((health && health.message) || 'Server belum merespons.', 'error', code);
-      if (fallbackToOfflineOnFail) {
-        setStatus('Server tidak terjangkau — membuka Kasir Offline...', 'info', '');
-        navigateToOfflinePos();
+      var status = health && typeof health.status === 'number' ? health.status : 0;
+      var code = status > 0 ? 'HTTP ' + status : 'OFFLINE';
+      if (status === 404) {
+        setStatus(
+          'URL server salah atau endpoint /api/health tidak ditemukan (HTTP 404). Periksa kembali URL server.',
+          'error',
+          code
+        );
+        return;
       }
+      if (status >= 500) {
+        var err5xxMsg =
+          'Server mengalami gangguan (HTTP ' +
+          status +
+          ').' +
+          (health && health.message ? ' ' + health.message : '');
+        if (fallbackToOfflineOnFail) {
+          setStatus(err5xxMsg + ' Mengalihkan ke Kasir Offline...', 'error', code);
+          window.setTimeout(navigateToOfflinePos, OFFLINE_FALLBACK_DELAY_MS);
+        } else {
+          setStatus(err5xxMsg, 'error', code);
+        }
+        return;
+      }
+      if (status === 0) {
+        var offlineMsg =
+          (health && health.message) ||
+          'Server tidak dapat dijangkau (offline atau DNS gagal).';
+        setStatus(offlineMsg, 'error', code);
+        if (fallbackToOfflineOnFail) {
+          setStatus(offlineMsg + ' Membuka Kasir Offline...', 'info', code);
+          navigateToOfflinePos();
+        }
+        return;
+      }
+      setStatus((health && health.message) || 'Server belum merespons.', 'error', code);
     } catch (err) {
-      setStatus(String(err), 'error', '');
+      var errMsg = formatDesktopIpcError(err, 'health');
+      setStatus(errMsg, 'error', 'OFFLINE');
       if (fallbackToOfflineOnFail) {
         navigateToOfflinePos();
       }
@@ -599,8 +699,9 @@
       );
       showToast('Uji cetak terkirim ke ' + res.target + '.', 'success');
     } catch (err) {
-      setStatus('Uji cetak gagal: ' + String(err), 'error', 'PRINT');
-      showToast('Uji cetak gagal: ' + String(err), 'error');
+      var printErr = formatDesktopIpcError(err, 'print');
+      setStatus('Uji cetak gagal: ' + printErr, 'error', 'PRINT');
+      showToast('Uji cetak gagal: ' + printErr, 'error');
     } finally {
       setBusy(false);
     }
@@ -617,8 +718,9 @@
       setStatus('Perintah buka laci terkirim ke ' + res.target + '.', 'ok', 'DRAWER');
       showToast('Perintah buka laci terkirim.', 'success');
     } catch (err) {
-      setStatus('Gagal membuka laci kasir: ' + String(err), 'error', 'DRAWER');
-      showToast('Gagal membuka laci kasir: ' + String(err), 'error');
+      var drawerErr = formatDesktopIpcError(err, 'drawer');
+      setStatus('Gagal membuka laci kasir: ' + drawerErr, 'error', 'DRAWER');
+      showToast('Gagal membuka laci kasir: ' + drawerErr, 'error');
     } finally {
       setBusy(false);
     }
@@ -680,8 +782,9 @@
       setStatus('PIN Keluar Mode Kiosk berhasil disimpan.', 'ok', 'KIOSK PIN');
       showToast('PIN Keluar Mode Kiosk berhasil disimpan.', 'success');
     } catch (err) {
-      setStatus('Gagal menyimpan PIN Kiosk: ' + String(err), 'error', 'KIOSK PIN');
-      showToast('Gagal menyimpan PIN Kiosk: ' + String(err), 'error');
+      var setPinErr = formatDesktopIpcError(err, 'kiosk_pin_set');
+      setStatus('Gagal menyimpan PIN Kiosk: ' + setPinErr, 'error', 'KIOSK PIN');
+      showToast('Gagal menyimpan PIN Kiosk: ' + setPinErr, 'error');
     }
   }
 
@@ -699,8 +802,9 @@
       setStatus('PIN Keluar Mode Kiosk dihapus.', 'info', 'KIOSK PIN');
       showToast('PIN Keluar Mode Kiosk dihapus.', 'info');
     } catch (err) {
-      setStatus('Gagal menghapus PIN Kiosk: ' + String(err), 'error', 'KIOSK PIN');
-      showToast('Gagal menghapus PIN Kiosk: ' + String(err), 'error');
+      var clearPinErr = formatDesktopIpcError(err, 'kiosk_pin_clear');
+      setStatus('Gagal menghapus PIN Kiosk: ' + clearPinErr, 'error', 'KIOSK PIN');
+      showToast('Gagal menghapus PIN Kiosk: ' + clearPinErr, 'error');
     }
   }
 
