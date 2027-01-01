@@ -183,7 +183,7 @@ export default function AppShell({
 
   const router = useRouter();
   const { showToast } = useToast();
-  const { settings: storeSettings } = useStoreSettings();
+  const { settings: storeSettings, loading: storeSettingsLoading } = useStoreSettings();
   const { environment, isPageVisible } = useDeviceEnvironment();
   const isOwner = isOwnerRole(userRole);
   const isManager = isManagementRole(userRole);
@@ -687,10 +687,17 @@ export default function AppShell({
 
             <h1
               id="brand-title"
-              title={storeSettings.store_name}
+              title={storeSettingsLoading ? undefined : storeSettings.store_name}
               className="font-heading text-xs sm:text-[0.8125rem] font-semibold tracking-[-0.01em] text-on-surface leading-snug truncate max-w-[11rem] sm:max-w-[14rem] lg:max-w-[180px]"
             >
-              {storeSettings.store_name}
+              {storeSettingsLoading ? (
+                <span
+                  className="inline-block h-3.5 w-24 rounded bg-surface-container-high animate-pulse align-middle"
+                  aria-label="Memuat nama toko"
+                />
+              ) : (
+                storeSettings.store_name
+              )}
             </h1>
           </div>
 

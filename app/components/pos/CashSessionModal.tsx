@@ -131,6 +131,17 @@ export default function CashSessionModal({
       footer={
         closedSummary ? (
           <div className="w-full flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+            {onSwitchToAdmin && (
+              <button
+                id="btn-session-closed-admin"
+                type="button"
+                disabled={loggingOut}
+                onClick={onSwitchToAdmin}
+                className="font-semibold text-xs sm:text-sm rounded-lg px-4 py-2.5 bg-surface-container-highest border border-outline-variant text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Kembali ke Admin
+              </button>
+            )}
             <button
               id="btn-session-closed-open-new"
               type="button"

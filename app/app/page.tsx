@@ -1980,6 +1980,10 @@ export default function PosDashboard() {
   }, [effectivePrintSettings, storeSettings.store_name]);
 
   const handleManualKickDrawer = useCallback(() => {
+    if (effectivePrintSettings.print_mode !== 'cups') {
+      showToast('Pembuka laci kasir hanya aktif saat mode printer thermal CUPS.', 'info');
+      return;
+    }
     fetch('/api/cash-drawer', { method: 'POST' })
       .then(res => {
         if (res.ok) {
@@ -1989,7 +1993,7 @@ export default function PosDashboard() {
         }
       })
       .catch(() => showToast('Gagal koneksi ke laci', 'error'));
-  }, [showToast]);
+  }, [effectivePrintSettings.print_mode, showToast]);
 
   const handleF7 = useCallback(() => {
     let element: HTMLInputElement | null = null;
@@ -2831,6 +2835,17 @@ export default function PosDashboard() {
           mode="close"
           logoutIntent={logoutAfterShiftClose}
           onLogout={handleLogoutFromSessionModal}
+          onSwitchToAdmin={
+            isManagementRole(userRole)
+              ? () => {
+                  setLogoutAfterShiftClose(false);
+                  setActiveSession(null);
+                  setShowCloseSessionModal(false);
+                  setCashStatus(null);
+                  handleModeChange('admin');
+                }
+              : undefined
+          }
           onSuccess={() => {
             setLogoutAfterShiftClose(false);
             setActiveSession(null);
@@ -3038,7 +3053,7 @@ export default function PosDashboard() {
         id="print-receipt-confirm-dialog"
         open={Boolean(pendingPrintReceipt)}
         onClose={() => {
-          if (pendingPrintReceipt?.kickDrawerOnSkip) {
+          if (pendingPrintReceipt?.kickDrawerOnSkip && effectivePrintSettings.print_mode === 'cups') {
             fetch('/api/cash-drawer', { method: 'POST' }).catch(() => {});
           }
           setPendingPrintReceipt(null);
@@ -3056,7 +3071,7 @@ export default function PosDashboard() {
             <button
               type="button"
               onClick={() => {
-                if (pendingPrintReceipt?.kickDrawerOnSkip) {
+                if (pendingPrintReceipt?.kickDrawerOnSkip && effectivePrintSettings.print_mode === 'cups') {
                   fetch('/api/cash-drawer', { method: 'POST' }).catch(() => {});
                 }
                 setPendingPrintReceipt(null);

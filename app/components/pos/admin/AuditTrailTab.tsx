@@ -143,6 +143,13 @@ function buildMetadataHighlights(row: AuditLogRow): Array<{ label: string; value
     }
   };
 
+  pushStr('name', 'Nama');
+  pushStr('product_name', 'Produk');
+  pushStr('barcode', 'Barcode');
+  pushStr('tenant_slug', 'Toko');
+  pushStr('outlet_name', 'Cabang');
+  pushStr('ticket_ref', 'Tiket');
+  pushStr('username', 'Akun');
   pushStr('transaction_code', 'Kode Transaksi');
   pushNum('total_amount', 'Total Transaksi');
   pushNum('expectedCash', 'Kas Sistem');
