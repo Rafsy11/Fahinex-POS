@@ -4,7 +4,7 @@ import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import type { CashSession, Discount, OutletSummary } from '@/types/api';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import AppShell from '@/components/layout/AppShell';
-import { Banknote, AlertTriangle, X, CloudOff, RefreshCw, Trash2, Printer, Minus, Plus, ShoppingCart } from 'lucide-react';
+import { Banknote, AlertTriangle, X, CloudOff, RefreshCw, Trash2, Printer, Minus, Plus, ShoppingCart, Loader2 } from 'lucide-react';
 
 import dynamic from 'next/dynamic';
 import CartTable from '@/components/pos/CartTable';
@@ -2609,6 +2609,13 @@ export default function PosDashboard() {
     }
   }, []);
 
+  const handleOpenKasDetail = useCallback(() => {
+    if (!activeSession) return;
+    setShowKasDetail(true);
+    void fetchCashStatus();
+    void fetchCashMovements();
+  }, [activeSession, fetchCashStatus, fetchCashMovements]);
+
   const handleCloseKasDetail = useCallback(() => {
     setShowKasDetail(false);
     setCashMoveError('');
@@ -2711,7 +2718,7 @@ export default function PosDashboard() {
     onF1:     handleF1,
     onF2:     handleF2,
     onF4:     () => {
-      if (!cashStatus) return;
+      if (!activeSession) return;
       setShowKasDetail(prev => {
         const next = !prev;
         if (next) {
@@ -2834,6 +2841,11 @@ export default function PosDashboard() {
       isCalculatorOpen={isCalculatorOpen}
       onToggleCalculator={() => setIsCalculatorOpen(prev => !prev)}
       onOpenShiftHistory={() => setIsShiftHistoryOpen(true)}
+      onOpenCashDrawerStatus={
+        (isOwnerRole(userRole) || userRole === 'cashier') && activeSession
+          ? handleOpenKasDetail
+          : undefined
+      }
       onCancel={handleClearCartWithConfirm}
       onRefreshData={
         mode === 'warung'
@@ -2977,7 +2989,7 @@ export default function PosDashboard() {
         {/* Kas Detail Modal */}
         <ModalDialog
           id="kas-detail-dialog"
-          open={Boolean(showKasDetail && cashStatus)}
+          open={Boolean(showKasDetail && activeSession)}
           onClose={handleCloseKasDetail}
           title="Detail Status Kas"
           icon={<Banknote size={18} aria-hidden="true" />}
@@ -2992,7 +3004,12 @@ export default function PosDashboard() {
             </button>
           }
         >
-          {cashStatus && (
+          {!cashStatus ? (
+            <div role="status" className="py-10 flex items-center justify-center gap-2 text-xs text-on-surface-variant">
+              <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+              <span>Memuat status kas laci...</span>
+            </div>
+          ) : (
             <div className="flex flex-col gap-3.5">
               <div className="flex flex-col gap-1.5 p-3 bg-surface-container-high rounded-xl text-xs">
                 <div className="flex justify-between items-center text-sm pb-1.5 border-b border-outline-variant/60">

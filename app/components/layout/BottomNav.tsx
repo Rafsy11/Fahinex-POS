@@ -4,7 +4,7 @@ import type { CashSession, OutletSummary } from '@/types/api';
 import type { PosMode } from '@/lib/pos/mode';
 import { getRoleLabel, isManagementRole, isOwnerRole } from '@/lib/roles';
 import React, { useEffect, useRef, useState } from 'react';
-import { Store, Shield, MessageSquareText, Menu, X, Printer, Calculator, Keyboard, Sun, Moon, LogOut, RefreshCw, BarChart3, ReceiptText, Building2, Check, Boxes } from 'lucide-react';
+import { Store, Shield, MessageSquareText, Menu, X, Printer, Calculator, Keyboard, Sun, Moon, LogOut, RefreshCw, BarChart3, ReceiptText, Building2, Check, Boxes, Banknote } from 'lucide-react';
 import Link from 'next/link';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 
@@ -18,6 +18,7 @@ interface BottomNavProps {
   onToggleShortcuts?: () => void;
   onToggleCalculator?: () => void;
   onOpenShiftHistory?: () => void;
+  onOpenCashDrawerStatus?: () => void;
   onCloseSession?: () => void;
   onRefreshData?: () => void;
   activeSession?: CashSession | null;
@@ -40,6 +41,7 @@ export default function BottomNav({
   onToggleShortcuts,
   onToggleCalculator,
   onOpenShiftHistory,
+  onOpenCashDrawerStatus,
   onCloseSession,
   onRefreshData,
   activeSession,
@@ -132,6 +134,18 @@ export default function BottomNav({
                 >
                   <Printer size={18} className="mb-1 text-on-surface-variant" aria-hidden="true" />
                   <span className="text-[0.6875rem] font-medium">Cetak Struk</span>
+                </button>
+              )}
+
+              {(userRole === 'owner' || userRole === 'cashier') && activeSession && onOpenCashDrawerStatus && (
+                <button
+                  id="btn-mobile-kas-laci"
+                  type="button"
+                  onClick={() => { onOpenCashDrawerStatus(); setShowMenu(false); }}
+                  className="flex flex-col items-center justify-center p-3 rounded-lg bg-surface-dim border border-outline-variant text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+                >
+                  <Banknote size={18} className="mb-1 text-on-surface-variant" aria-hidden="true" />
+                  <span className="text-[0.6875rem] font-medium">Kas Laci</span>
                 </button>
               )}
 

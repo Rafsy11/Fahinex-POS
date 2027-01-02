@@ -76,7 +76,7 @@ export default function KeyboardShortcutsModal({
           title: 'Alat bantu & informasi',
           icon: <Wrench className="w-4 h-4 text-on-surface-variant" aria-hidden="true" />,
           items: [
-            { key: 'F4', desc: 'Tampilkan / tutup detail status kas laci' },
+            { key: 'F4', desc: 'Status kas laci & catat Kas Masuk / Keluar' },
             { key: 'Alt + C', desc: 'Buka / tutup Kalkulator POS' },
             ...(aiAssistantEnabled
               ? [{ key: 'F6', desc: 'Buka / tutup Asisten Velo (Khusus Pemilik)' }]

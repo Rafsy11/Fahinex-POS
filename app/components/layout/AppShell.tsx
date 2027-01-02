@@ -26,6 +26,7 @@ import {
   CloudOff,
   Lock,
   Clock,
+  Banknote,
 } from 'lucide-react';
 import {
   APP_RELEASE_DATE,
@@ -66,6 +67,7 @@ type AppShellProps = {
   isCalculatorOpen?: boolean;
   onToggleCalculator?: () => void;
   onOpenShiftHistory?: () => void;
+  onOpenCashDrawerStatus?: () => void;
   onCancel?: () => void;
   onRefreshData?: () => void;
   refreshingData?: boolean;
@@ -108,6 +110,7 @@ export default function AppShell({
   isCalculatorOpen = false,
   onToggleCalculator,
   onOpenShiftHistory,
+  onOpenCashDrawerStatus,
   onCancel,
   onRefreshData,
   refreshingData = false,
@@ -1040,6 +1043,27 @@ export default function AppShell({
                   </button>
                 )}
 
+                {isKasirOperator && activeSession && onOpenCashDrawerStatus && (
+                  <button
+                    id="btn-open-cash-drawer-status"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onOpenCashDrawerStatus();
+                      closeMenus();
+                    }}
+                    className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-left text-sm text-on-surface hover:bg-surface-container-low transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Banknote size={15} className="text-on-surface-variant" aria-hidden="true" />
+                      <span>Kas Laci (Masuk / Keluar)</span>
+                    </span>
+                    <kbd aria-hidden="true" className="px-1.5 py-0.5 text-[0.6875rem] font-mono rounded bg-surface-container-high text-on-surface-variant">
+                      F4
+                    </kbd>
+                  </button>
+                )}
+
                 {userRole !== 'warehouse' && onOpenShiftHistory && (
                   <button
                     id="btn-shift-history"
@@ -1333,6 +1357,7 @@ export default function AppShell({
         onToggleShortcuts={onToggleShortcuts}
         onToggleCalculator={onToggleCalculator}
         onOpenShiftHistory={userRole !== 'warehouse' ? onOpenShiftHistory : undefined}
+        onOpenCashDrawerStatus={isKasirOperator && activeSession ? onOpenCashDrawerStatus : undefined}
         onCloseSession={isKasirOperator ? onCloseSession : undefined}
         onRefreshData={onRefreshData}
         activeSession={isKasirOperator ? activeSession : null}
@@ -1374,6 +1399,16 @@ export default function AppShell({
               className="hover:text-on-surface transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <kbd className="bg-surface-container-low border border-outline-variant px-1.5 py-0.5 rounded font-mono font-semibold text-on-surface text-[0.6875rem]">Alt+N</kbd> Item Manual
+            </button>
+          )}
+          {isKasirOperator && activeSession && onOpenCashDrawerStatus && (
+            <button
+              id="btn-footer-f4"
+              type="button"
+              onClick={onOpenCashDrawerStatus}
+              className="hover:text-on-surface transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <kbd className="bg-surface-container-low border border-outline-variant px-1.5 py-0.5 rounded font-mono font-semibold text-on-surface text-[0.6875rem]">F4</kbd> Kas Laci
             </button>
           )}
           {isKasirOperator && (
