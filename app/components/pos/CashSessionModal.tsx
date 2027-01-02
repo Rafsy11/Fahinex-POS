@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Wallet, AlertCircle, CheckCircle2, Loader2, LogOut } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import { extractHttpResponseError } from '@/lib/api/client';
 
@@ -52,19 +53,33 @@ export default function CashSessionModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [closedSummary, setClosedSummary] = useState<ClosedSessionSummary | null>(null);
+  const [expectedCashPreview, setExpectedCashPreview] = useState<number | null>(null);
+  const [pendingClose, setPendingClose] = useState<{ actualCash: number; notes: string } | null>(null);
+  const [confirmOpenLogout, setConfirmOpenLogout] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const val = parseFloat(amount);
-    if (isNaN(val) || val < 0) {
-      setError(
-        mode === 'open'
-          ? 'Modal awal harus berupa angka valid dan tidak negatif.'
-          : 'Uang fisik laci harus berupa angka valid dan tidak negatif.'
-      );
-      return;
-    }
+  useEffect(() => {
+    if (mode !== 'close') return;
+    let active = true;
+    fetch('/api/cashier-sessions/cash-status', { cache: 'no-store' })
+      .then(async res => {
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          active_session?: boolean;
+          current_cash?: number;
+        } | null;
+        if (active && data?.active_session && typeof data.current_cash === 'number') {
+          setExpectedCashPreview(data.current_cash);
+        }
+      })
+      .catch(() => {
+        // Non-fatal preview fetch; backend still computes authoritative expected cash on close
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode]);
 
+  const executeSessionSubmit = async (val: number, noteText: string) => {
     setLoading(true);
     setError('');
 
@@ -72,7 +87,7 @@ export default function CashSessionModal({
       const url = mode === 'open' ? '/api/cashier-sessions/open' : '/api/cashier-sessions/close';
       const payload = mode === 'open'
         ? { startingCash: val }
-        : { actualCash: val, notes: notes.trim() || undefined };
+        : { actualCash: val, notes: noteText || undefined };
 
       const res = await fetch(url, {
         method: 'POST',
@@ -113,12 +128,35 @@ export default function CashSessionModal({
       setError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setLoading(false);
+      setPendingClose(null);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = parseFloat(amount);
+    if (isNaN(val) || val < 0) {
+      setError(
+        mode === 'open'
+          ? 'Modal awal harus berupa angka valid dan tidak negatif.'
+          : 'Uang fisik laci harus berupa angka valid dan tidak negatif.'
+      );
+      return;
+    }
+
+    if (mode === 'close') {
+      setError('');
+      setPendingClose({ actualCash: val, notes: notes.trim() });
+      return;
+    }
+
+    await executeSessionSubmit(val, '');
   };
 
   const canDismiss = mode === 'close' && !closedSummary && !loading && Boolean(onClose);
 
   return (
+    <>
     <ModalDialog
       id="cash-session-dialog"
       open
@@ -190,7 +228,7 @@ export default function CashSessionModal({
               <button
                 id="btn-session-open-logout"
                 type="button"
-                onClick={onLogout}
+                onClick={() => setConfirmOpenLogout(true)}
                 disabled={loading || loggingOut}
                 className="mr-auto inline-flex items-center gap-1.5 bg-transparent hover:bg-error-container hover:text-on-error-container border border-outline-variant text-on-surface-variant text-xs font-semibold rounded-lg px-3.5 py-2.5 transition-colors cursor-pointer disabled:opacity-50"
               >
@@ -434,5 +472,79 @@ export default function CashSessionModal({
         </form>
       )}
     </ModalDialog>
+
+    <ConfirmDialog
+      id="cash-session-close-confirm-dialog"
+      open={Boolean(pendingClose)}
+      title="Konfirmasi Tutup Shift Permanen"
+      description="Pastikan hitungan uang fisik di laci sudah sesuai. Setelah shift ditutup, rekonsiliasi tidak dapat diubah kembali."
+      details={
+        pendingClose && (() => {
+          const diff =
+            expectedCashPreview !== null
+              ? pendingClose.actualCash - expectedCashPreview
+              : null;
+          return (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1.5 text-on-surface tabular-nums">
+              <div className="flex justify-between gap-2">
+                <span className="text-on-surface-variant">Kas Diharapkan</span>
+                <strong className="font-mono">
+                  {expectedCashPreview !== null
+                    ? `Rp ${Math.round(expectedCashPreview).toLocaleString('id-ID')}`
+                    : 'Dihitung saat tutup'}
+                </strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-on-surface-variant">Kas Fisik</span>
+                <strong className="font-mono">
+                  Rp {Math.round(pendingClose.actualCash).toLocaleString('id-ID')}
+                </strong>
+              </div>
+              {diff !== null && (
+                <div className="flex justify-between gap-2 border-t border-outline-variant pt-1">
+                  <span className="text-on-surface-variant">Selisih Kas</span>
+                  <strong
+                    className={`font-mono ${
+                      diff === 0 ? 'text-success' : diff < 0 ? 'text-error' : 'text-warning'
+                    }`}
+                  >
+                    {diff > 0 ? '+' : ''}Rp {Math.round(diff).toLocaleString('id-ID')}
+                  </strong>
+                </div>
+              )}
+              {pendingClose.notes && (
+                <div className="text-[11px] text-on-surface-variant border-t border-outline-variant pt-1 break-words">
+                  Catatan: {pendingClose.notes}
+                </div>
+              )}
+            </div>
+          );
+        })()
+      }
+      confirmLabel="Ya, Tutup Shift"
+      tone="danger"
+      busy={loading}
+      onConfirm={() => {
+        if (!pendingClose) return;
+        void executeSessionSubmit(pendingClose.actualCash, pendingClose.notes);
+      }}
+      onCancel={() => setPendingClose(null)}
+    />
+
+    <ConfirmDialog
+      id="cash-session-open-logout-confirm-dialog"
+      open={confirmOpenLogout}
+      title="Keluar Akun Sebelum Buka Shift?"
+      description="Anda belum membuka shift kasir. Sesi akun akan ditutup dan keranjang lokal sementara di perangkat ini dapat dibersihkan."
+      confirmLabel="Ya, Keluar"
+      tone="danger"
+      busy={loggingOut}
+      onConfirm={() => {
+        setConfirmOpenLogout(false);
+        onLogout?.();
+      }}
+      onCancel={() => setConfirmOpenLogout(false)}
+    />
+    </>
   );
 }

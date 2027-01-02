@@ -38,6 +38,7 @@ import BottomNav from '@/components/layout/BottomNav';
 import FahinexLogo from '@/components/brand/FahinexLogo';
 import SubscriptionBanner from '@/components/pos/SubscriptionBanner';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import type { TenantSubscriptionSummary } from '@/lib/saas/plans';
 import Link from 'next/link';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -140,6 +141,13 @@ export default function AppShell({
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
   const [busyNotifId, setBusyNotifId] = useState<string | null>(null);
+  const [pendingNotifAction, setPendingNotifAction] = useState<{
+    id: string;
+    title: string;
+    action: 'approve' | 'reject';
+  } | null>(null);
+  const [pendingSwitchOutlet, setPendingSwitchOutlet] = useState<OutletSummary | null>(null);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const [fetchedSubscription, setFetchedSubscription] = useState<TenantSubscriptionSummary | null>(null);
   const [userProfile, setUserProfile] = useState<{
     full_name?: string | null;
@@ -1178,7 +1186,7 @@ export default function AppShell({
                           disabled={switchingOutlet || isCurrent}
                           onClick={() => {
                             closeMenus();
-                            if (!isCurrent) onSwitchOutlet(outlet.id);
+                            if (!isCurrent) setPendingSwitchOutlet(outlet);
                           }}
                           className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors cursor-pointer disabled:cursor-default ${
                             isCurrent
@@ -1223,7 +1231,14 @@ export default function AppShell({
                   id="btn-logout"
                   type="button"
                   role="menuitem"
-                  onClick={() => void handleLogout()}
+                  onClick={() => {
+                    closeMenus();
+                    if (userRole === 'cashier' && activeSession) {
+                      setShowShiftLogoutGuard(true);
+                      return;
+                    }
+                    setConfirmLogoutOpen(true);
+                  }}
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left hover:bg-error-container hover:text-on-error-container text-on-surface-variant text-sm font-medium transition-colors cursor-pointer"
                 >
                   <LogOut size={14} className="shrink-0" aria-hidden="true" />
@@ -1525,7 +1540,9 @@ export default function AppShell({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleNotificationAction(n.id, 'reject')}
+                            onClick={() =>
+                              setPendingNotifAction({ id: n.id, title: n.title, action: 'reject' })
+                            }
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-error/30 bg-error-container/50 hover:bg-error-container text-on-error-container text-xs font-semibold cursor-pointer disabled:opacity-50"
                           >
                             <X size={12} aria-hidden="true" />
@@ -1534,7 +1551,9 @@ export default function AppShell({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleNotificationAction(n.id, 'approve')}
+                            onClick={() =>
+                              setPendingNotifAction({ id: n.id, title: n.title, action: 'approve' })
+                            }
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                           >
                             <Check size={12} aria-hidden="true" />
@@ -1559,6 +1578,69 @@ export default function AppShell({
           )}
         </ModalDialog>
       )}
+
+      <ConfirmDialog
+        id="owner-notif-action-confirm-dialog"
+        open={Boolean(pendingNotifAction)}
+        title={
+          pendingNotifAction?.action === 'reject'
+            ? 'Tolak Pengajuan Diskon?'
+            : 'Setujui & Aktifkan Diskon?'
+        }
+        description={
+          pendingNotifAction
+            ? pendingNotifAction.action === 'reject'
+              ? `Tolak pengajuan "${pendingNotifAction.title}"? Pengajuan tidak akan diaktifkan di kasir.`
+              : `Setujui "${pendingNotifAction.title}"? Promo akan langsung aktif dan memengaruhi harga transaksi di kasir.`
+            : ''
+        }
+        confirmLabel={
+          pendingNotifAction?.action === 'reject' ? 'Ya, Tolak' : 'Ya, Setujui & Aktifkan'
+        }
+        tone={pendingNotifAction?.action === 'reject' ? 'danger' : 'primary'}
+        busy={Boolean(pendingNotifAction && busyNotifId === pendingNotifAction.id)}
+        onConfirm={() => {
+          if (!pendingNotifAction) return;
+          const target = pendingNotifAction;
+          setPendingNotifAction(null);
+          void handleNotificationAction(target.id, target.action);
+        }}
+        onCancel={() => setPendingNotifAction(null)}
+      />
+
+      <ConfirmDialog
+        id="app-shell-switch-outlet-confirm-dialog"
+        open={Boolean(pendingSwitchOutlet)}
+        title="Pindah Cabang Aktif?"
+        description={
+          pendingSwitchOutlet
+            ? `Pindah ke cabang "${pendingSwitchOutlet.name}"? Keranjang, pilihan diskon/member, dan draft form yang belum tersimpan akan di-reset.`
+            : ''
+        }
+        confirmLabel="Ya, Pindah Cabang"
+        busy={switchingOutlet}
+        onConfirm={() => {
+          if (!pendingSwitchOutlet) return;
+          const targetId = pendingSwitchOutlet.id;
+          setPendingSwitchOutlet(null);
+          onSwitchOutlet?.(targetId);
+        }}
+        onCancel={() => setPendingSwitchOutlet(null)}
+      />
+
+      <ConfirmDialog
+        id="app-shell-logout-confirm-dialog"
+        open={confirmLogoutOpen}
+        title="Keluar dari Akun?"
+        description="Sesi akun Anda akan berakhir dan keranjang ditahan offline di perangkat ini akan dibersihkan."
+        confirmLabel="Ya, Keluar"
+        tone="danger"
+        onConfirm={() => {
+          setConfirmLogoutOpen(false);
+          void handleLogout();
+        }}
+        onCancel={() => setConfirmLogoutOpen(false)}
+      />
     </div>
   );
 }

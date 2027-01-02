@@ -6,6 +6,7 @@ import { getRoleLabel, isManagementRole, isOwnerRole } from '@/lib/roles';
 import React, { useEffect, useRef, useState } from 'react';
 import { Store, Shield, MessageSquareText, Menu, X, Printer, Calculator, Keyboard, Sun, Moon, LogOut, RefreshCw, BarChart3, ReceiptText, Building2, Check, Boxes } from 'lucide-react';
 import Link from 'next/link';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 
 interface BottomNavProps {
   mode: PosMode;
@@ -53,6 +54,8 @@ export default function BottomNav({
   const isOwner = isOwnerRole(userRole);
   const isManager = isManagementRole(userRole);
   const [showMenu, setShowMenu] = useState(false);
+  const [pendingSwitchOutlet, setPendingSwitchOutlet] = useState<OutletSummary | null>(null);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const sheetRef = useRef<HTMLDialogElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -231,7 +234,7 @@ export default function BottomNav({
                         disabled={switchingOutlet || isCurrent}
                         onClick={() => {
                           setShowMenu(false);
-                          if (!isCurrent) onSwitchOutlet(outlet.id);
+                          if (!isCurrent) setPendingSwitchOutlet(outlet);
                         }}
                         className={`px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           isCurrent
@@ -259,7 +262,11 @@ export default function BottomNav({
                 type="button"
                 onClick={() => {
                   setShowMenu(false);
-                  onLogout();
+                  if (userRole === 'cashier' && activeSession) {
+                    onLogout();
+                    return;
+                  }
+                  setConfirmLogoutOpen(true);
                 }}
                 className="px-3.5 py-2 rounded-lg bg-error-container text-on-error-container text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
@@ -343,6 +350,40 @@ export default function BottomNav({
           <span className="text-[0.6875rem] mt-0.5">Menu</span>
         </button>
       </nav>
+
+      <ConfirmDialog
+        id="bottom-nav-switch-outlet-confirm-dialog"
+        open={Boolean(pendingSwitchOutlet)}
+        title="Pindah Cabang Aktif?"
+        description={
+          pendingSwitchOutlet
+            ? `Pindah ke cabang "${pendingSwitchOutlet.name}"? Keranjang, pilihan diskon/member, dan draft form yang belum tersimpan akan di-reset.`
+            : ''
+        }
+        confirmLabel="Ya, Pindah Cabang"
+        busy={switchingOutlet}
+        onConfirm={() => {
+          if (!pendingSwitchOutlet) return;
+          const targetId = pendingSwitchOutlet.id;
+          setPendingSwitchOutlet(null);
+          onSwitchOutlet?.(targetId);
+        }}
+        onCancel={() => setPendingSwitchOutlet(null)}
+      />
+
+      <ConfirmDialog
+        id="bottom-nav-logout-confirm-dialog"
+        open={confirmLogoutOpen}
+        title="Keluar dari Akun?"
+        description="Sesi akun Anda akan berakhir dan keranjang ditahan offline di perangkat ini akan dibersihkan."
+        confirmLabel="Ya, Keluar"
+        tone="danger"
+        onConfirm={() => {
+          setConfirmLogoutOpen(false);
+          onLogout();
+        }}
+        onCancel={() => setConfirmLogoutOpen(false)}
+      />
     </>
   );
 }

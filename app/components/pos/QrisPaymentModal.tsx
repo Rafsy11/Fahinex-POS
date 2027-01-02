@@ -3,6 +3,7 @@
 import React, { useState, useCallback } from 'react';
 import { Loader2, XCircle, CheckCircle, Smartphone, Banknote, AlertCircle, QrCode } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { extractHttpResponseError } from '@/lib/api/client';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 
@@ -32,6 +33,7 @@ export default function QrisPaymentModal({
   const [cancelling, setCancelling] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [confirmAction, setConfirmAction] = useState<'confirm_manual' | 'cancel' | null>(null);
 
   const handleConfirmManual = useCallback(async () => {
     if (confirming || cancelling) return;
@@ -134,7 +136,15 @@ export default function QrisPaymentModal({
     }
   }, [cancelling, confirming, sale.id, onCancel, showToast]);
 
+  const effectiveQrisAmount =
+    sale.split_qris_amount !== undefined && sale.split_qris_amount > 0
+      ? sale.split_qris_amount
+      : sale.change_given !== undefined && sale.change_given > 0
+        ? sale.payment_received || sale.total_amount
+        : sale.total_amount;
+
   return (
+    <>
     <ModalDialog
       id="qris-payment-dialog"
       open
@@ -149,7 +159,7 @@ export default function QrisPaymentModal({
           <button
             id="btn-confirm-qris-manual"
             type="button"
-            onClick={handleConfirmManual}
+            onClick={() => setConfirmAction('confirm_manual')}
             disabled={confirming || cancelling}
             className="w-full min-h-11 bg-primary hover:bg-primary-hover text-on-primary text-sm font-semibold rounded-lg py-2.5 px-4 flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
           >
@@ -169,7 +179,7 @@ export default function QrisPaymentModal({
           <button
             id="btn-cancel-qris-transaction"
             type="button"
-            onClick={handleCancel}
+            onClick={() => setConfirmAction('cancel')}
             disabled={cancelling || confirming}
             className="w-full min-h-11 bg-error-container hover:bg-error-container/85 text-on-error-container text-sm font-semibold rounded-lg py-2.5 px-4 flex items-center justify-center gap-2 border border-error/40 transition-colors disabled:opacity-50 cursor-pointer"
           >
@@ -308,5 +318,50 @@ export default function QrisPaymentModal({
         )}
       </section>
     </ModalDialog>
+
+    <ConfirmDialog
+      id="qris-action-confirm-dialog"
+      open={Boolean(confirmAction)}
+      title={
+        confirmAction === 'cancel'
+          ? 'Batalkan Transaksi QRIS?'
+          : 'Konfirmasi Pembayaran QRIS Masuk?'
+      }
+      description={
+        confirmAction === 'cancel'
+          ? `Transaksi ${sale.transaction_code} akan dibatalkan secara permanen dan stok barang dikembalikan.`
+          : `Pastikan dana QRIS sebesar Rp ${effectiveQrisAmount.toLocaleString('id-ID')} untuk transaksi ${sale.transaction_code} benar-benar sudah masuk di mutasi rekening/merchant.`
+      }
+      details={
+        confirmAction && (
+          <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+            <div className="flex justify-between gap-2">
+              <span className="text-on-surface-variant">Kode Transaksi</span>
+              <strong className="font-mono">{sale.transaction_code}</strong>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-on-surface-variant">Nominal QRIS</span>
+              <strong className="font-mono">Rp {effectiveQrisAmount.toLocaleString('id-ID')}</strong>
+            </div>
+          </div>
+        )
+      }
+      confirmLabel={
+        confirmAction === 'cancel' ? 'Ya, Batalkan Transaksi' : 'Ya, Pembayaran Masuk'
+      }
+      tone={confirmAction === 'cancel' ? 'danger' : 'primary'}
+      busy={confirming || cancelling}
+      onConfirm={async () => {
+        const action = confirmAction;
+        setConfirmAction(null);
+        if (action === 'confirm_manual') {
+          await handleConfirmManual();
+        } else if (action === 'cancel') {
+          await handleCancel();
+        }
+      }}
+      onCancel={() => setConfirmAction(null)}
+    />
+    </>
   );
 }
