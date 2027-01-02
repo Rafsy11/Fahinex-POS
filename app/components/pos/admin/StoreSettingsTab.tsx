@@ -48,6 +48,7 @@ import {
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { useStoreSettings } from '@/components/providers/StoreSettingsProvider';
 import { extractHttpResponseError } from '@/lib/api/client';
+import { sanitizeNumericFieldInput } from '@/lib/pos/product-input-validation';
 import type { TenantSubscriptionSummary, SubscriptionState } from '@/lib/saas/plans';
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
@@ -369,6 +370,16 @@ export default function StoreSettingsTab({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [taxRateWarning, setTaxRateWarning] = useState('');
+  const [loyaltyTargetWarning, setLoyaltyTargetWarning] = useState('');
+  const [loyaltyRewardWarning, setLoyaltyRewardWarning] = useState('');
+  const [loyaltyMinSpendWarning, setLoyaltyMinSpendWarning] = useState('');
+  const [sessionHoursText, setSessionHoursText] = useState<string>(String(settings.session_duration_hours));
+  const [sessionHoursWarning, setSessionHoursWarning] = useState('');
+  const [shiftEarlyWarning, setShiftEarlyWarning] = useState('');
+  const [shiftMinDurationWarning, setShiftMinDurationWarning] = useState('');
+  const [tcpPortText, setTcpPortText] = useState<string>(String(DEFAULT_TCP_PORT));
+  const [tcpPortWarning, setTcpPortWarning] = useState('');
 
   const fetchOutlets = useCallback(async () => {
     setLoadingOutlets(true);
@@ -468,6 +479,7 @@ export default function StoreSettingsTab({
       setNewOutletPhone('');
       onToast(`Cabang "${data.outlet?.name || 'baru'}" berhasil ditambahkan.`, 'success');
       void fetchOutlets();
+      void fetchSubscription();
       onOutletsChanged?.();
     } catch {
       onToast('Koneksi bermasalah saat menambah cabang.', 'error');
@@ -494,6 +506,7 @@ export default function StoreSettingsTab({
         'success'
       );
       void fetchOutlets();
+      void fetchSubscription();
       onOutletsChanged?.();
     } catch {
       onToast('Koneksi bermasalah saat memperbarui cabang.', 'error');
@@ -555,6 +568,7 @@ export default function StoreSettingsTab({
       setDeleteOutletConfirmName('');
       onToast(`Cabang "${deletedName}" berhasil dihapus permanen.`, 'success');
       void fetchOutlets();
+      void fetchSubscription();
       onOutletsChanged?.();
     } catch {
       onToast('Koneksi bermasalah saat menghapus cabang.', 'error');
@@ -648,6 +662,7 @@ export default function StoreSettingsTab({
     setSplitPaymentEnabled(settings.split_payment_enabled);
     setTransferPaymentEnabled(settings.transfer_payment_enabled);
     setSessionDurationHours(settings.session_duration_hours);
+    setSessionHoursText(String(settings.session_duration_hours));
     setShiftClosingTime(settings.shift_closing_time ?? '');
     setShiftEarlyCloseThresholdMinutes(
       String(settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
@@ -659,6 +674,13 @@ export default function StoreSettingsTab({
     setTaxRatePct(String(settings.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT));
     setTaxInclusive(settings.tax_inclusive !== false);
     setStoreNpwp(settings.store_npwp || '');
+    setTaxRateWarning('');
+    setLoyaltyTargetWarning('');
+    setLoyaltyRewardWarning('');
+    setLoyaltyMinSpendWarning('');
+    setSessionHoursWarning('');
+    setShiftEarlyWarning('');
+    setShiftMinDurationWarning('');
   }, [settings]);
 
   useDeferredEffect(() => {
@@ -720,6 +742,8 @@ export default function StoreSettingsTab({
         if (cancelled) return;
         setDesktopProfile(profile);
         setDesktopConfig(cfg);
+        setTcpPortText(String(cfg.printer_tcp_port || DEFAULT_TCP_PORT));
+        setTcpPortWarning('');
         if (kiosk) setKioskState(kiosk);
       } catch (err) {
         if (!cancelled) {
@@ -766,6 +790,8 @@ export default function StoreSettingsTab({
       delete merged.updater_pubkey;
       const saved = await saveDesktopConfig(merged);
       setDesktopConfig(saved);
+      setTcpPortText(String(saved.printer_tcp_port || DEFAULT_TCP_PORT));
+      setTcpPortWarning('');
       onToast('Konfigurasi desktop berhasil disimpan.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi desktop.';
@@ -994,6 +1020,13 @@ export default function StoreSettingsTab({
     e.preventDefault();
     setFormError('');
     setSavedNotice(false);
+    setTaxRateWarning('');
+    setLoyaltyTargetWarning('');
+    setLoyaltyRewardWarning('');
+    setLoyaltyMinSpendWarning('');
+    setSessionHoursWarning('');
+    setShiftEarlyWarning('');
+    setShiftMinDurationWarning('');
 
     if (tenantName.trim().length < 2) {
       setFormError('Nama usaha / toko (utama) minimal 2 karakter.');
@@ -1015,7 +1048,9 @@ export default function StoreSettingsTab({
       parsedEarlyClose < 0 ||
       parsedEarlyClose > MAX_SHIFT_EARLY_CLOSE_MINUTES
     ) {
-      setFormError(`Toleransi tutup shift lebih awal harus bilangan bulat 0–${MAX_SHIFT_EARLY_CLOSE_MINUTES} menit.`);
+      const msg = `Toleransi tutup shift lebih awal harus bilangan bulat 0–${MAX_SHIFT_EARLY_CLOSE_MINUTES} menit.`;
+      setShiftEarlyWarning(msg);
+      setFormError(msg);
       document.getElementById('settings-shift-early-threshold')?.focus();
       return;
     }
@@ -1028,7 +1063,9 @@ export default function StoreSettingsTab({
       parsedMinShiftDuration < 0 ||
       parsedMinShiftDuration > MAX_SHIFT_MIN_DURATION_MINUTES
     ) {
-      setFormError(`Durasi minimal shift harus bilangan bulat 0–${MAX_SHIFT_MIN_DURATION_MINUTES} menit.`);
+      const msg = `Durasi minimal shift harus bilangan bulat 0–${MAX_SHIFT_MIN_DURATION_MINUTES} menit.`;
+      setShiftMinDurationWarning(msg);
+      setFormError(msg);
       document.getElementById('settings-shift-min-duration')?.focus();
       return;
     }
@@ -1038,9 +1075,9 @@ export default function StoreSettingsTab({
       sessionDurationHours < MIN_STORE_SESSION_HOURS ||
       sessionDurationHours > MAX_STORE_SESSION_HOURS
     ) {
-      setFormError(
-        `Durasi sesi login harus bilangan bulat antara ${MIN_STORE_SESSION_HOURS} hingga ${MAX_STORE_SESSION_HOURS} jam.`
-      );
+      const msg = `Durasi sesi login harus bilangan bulat antara ${MIN_STORE_SESSION_HOURS} hingga ${MAX_STORE_SESSION_HOURS} jam.`;
+      setSessionHoursWarning(msg);
+      setFormError(msg);
       document.getElementById('settings-session-hours')?.focus();
       return;
     }
@@ -1051,17 +1088,23 @@ export default function StoreSettingsTab({
         loyaltyDraft.stamps_target < 2 ||
         loyaltyDraft.stamps_target > 50
       ) {
-        setFormError('Target stempel tukar harus bilangan bulat antara 2 hingga 50.');
+        const msg = 'Target stempel tukar harus bilangan bulat antara 2 hingga 50.';
+        setLoyaltyTargetWarning(msg);
+        setFormError(msg);
         document.getElementById('settings-loyalty-target')?.focus();
         return;
       }
       if (!Number.isFinite(loyaltyDraft.reward_discount_amount) || loyaltyDraft.reward_discount_amount <= 0) {
-        setFormError('Nominal potongan hadiah stempel harus lebih dari 0.');
+        const msg = 'Nominal potongan hadiah stempel harus lebih dari 0.';
+        setLoyaltyRewardWarning(msg);
+        setFormError(msg);
         document.getElementById('settings-loyalty-reward')?.focus();
         return;
       }
       if (!Number.isFinite(loyaltyDraft.min_spend_per_stamp) || loyaltyDraft.min_spend_per_stamp < 0) {
-        setFormError('Minimal belanja per stempel tidak boleh negatif.');
+        const msg = 'Minimal belanja per stempel tidak boleh negatif.';
+        setLoyaltyMinSpendWarning(msg);
+        setFormError(msg);
         document.getElementById('settings-loyalty-min-spend')?.focus();
         return;
       }
@@ -1072,7 +1115,10 @@ export default function StoreSettingsTab({
       taxEnabled &&
       (!Number.isFinite(parsedTaxRate) || parsedTaxRate < MIN_TAX_RATE_PCT || parsedTaxRate > MAX_TAX_RATE_PCT)
     ) {
-      setFormError(`Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`);
+      const msg = `Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`;
+      setTaxRateWarning(msg);
+      setFormError(msg);
+      document.getElementById('settings-tax-rate')?.focus();
       return;
     }
 
@@ -1162,6 +1208,9 @@ export default function StoreSettingsTab({
         onToast(result.error || 'Gagal menyimpan pengaturan toko.', 'error');
         return;
       }
+
+      void fetchOutlets();
+      onOutletsChanged?.();
 
       if (isLoyaltyDirty) {
         const lRes = await fetch('/api/loyalty/settings', {
@@ -1438,7 +1487,7 @@ export default function StoreSettingsTab({
                 maxLength={STORE_SETTINGS_LIMITS.store_name}
                 value={storeName}
                 onChange={e => { setStoreName(e.target.value); setFormError(''); setSavedNotice(false); }}
-                aria-invalid={formError ? 'true' : undefined}
+                aria-invalid={formError.toLowerCase().includes('nama cabang') ? 'true' : 'false'}
                 aria-describedby="settings-store-name-hint"
                 placeholder="Contoh: Cabang Sudirman, Outlet Pusat"
                 className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm text-on-surface focus:border-primary outline-none transition-colors"
@@ -1687,6 +1736,7 @@ export default function StoreSettingsTab({
                         onClick={() => {
                           setTaxLabel(preset.label);
                           setTaxRatePct(String(preset.rate));
+                          setTaxRateWarning('');
                           setSavedNotice(false);
                         }}
                         disabled={saving}
@@ -1731,16 +1781,34 @@ export default function StoreSettingsTab({
                       name="tax_rate_pct"
                       type="text"
                       inputMode="decimal"
-                      aria-describedby="settings-tax-rate-help"
+                      aria-invalid={taxRateWarning ? 'true' : undefined}
+                      aria-describedby={taxRateWarning ? 'settings-tax-rate-help settings-tax-rate-error' : 'settings-tax-rate-help'}
                       value={taxRatePct}
                       onChange={e => {
-                        setTaxRatePct(e.target.value.replace(/[^0-9.,]/g, ''));
-                        setSavedNotice(false);
+                        const res = sanitizeNumericFieldInput(e.target.value, {
+                          kind: 'quantity',
+                          allowDecimal: true,
+                          previousValue: taxRatePct,
+                        });
+                        setTaxRatePct(res.digits);
+                        setTaxRateWarning(res.warning ?? '');
+                        if (res.warning) {
+                          setFormError(res.warning);
+                        } else {
+                          setFormError('');
+                          setSavedNotice(false);
+                        }
                       }}
                       disabled={saving}
                       placeholder="11"
                       className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
                     />
+                    {taxRateWarning && (
+                      <p id="settings-tax-rate-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                        <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{taxRateWarning}</span>
+                      </p>
+                    )}
                     <span id="settings-tax-rate-help" className="text-[0.6875rem] text-on-surface-variant">
                       Rentang {MIN_TAX_RATE_PCT}–{MAX_TAX_RATE_PCT}%.
                     </span>
@@ -1861,18 +1929,24 @@ export default function StoreSettingsTab({
                       name="loyalty_stamps_target"
                       type="text"
                       inputMode="numeric"
+                      aria-invalid={loyaltyTargetWarning ? 'true' : undefined}
+                      aria-describedby={loyaltyTargetWarning ? 'settings-loyalty-target-error' : undefined}
                       value={String(loyaltyDraft.stamps_target)}
                       onChange={e => {
-                        const raw = e.target.value;
-                        if (/[\u2212-]/.test(raw)) {
-                          setFormError('Target stempel tidak boleh negatif (minus).');
+                        const res = sanitizeNumericFieldInput(e.target.value, {
+                          kind: 'quantity',
+                          previousValue: String(loyaltyDraft.stamps_target),
+                        });
+                        if (res.warning) {
+                          const msg = res.hadNegativeSign
+                            ? 'Target stempel tidak boleh negatif (minus).'
+                            : 'Target stempel hanya boleh berisi angka bulat (2–50).';
+                          setLoyaltyTargetWarning(msg);
+                          setFormError(msg);
                           return;
                         }
-                        if (!/^\d*$/.test(raw)) {
-                          setFormError('Target stempel hanya boleh berisi angka bulat (2–50).');
-                          return;
-                        }
-                        const parsed = parseInt(raw, 10);
+                        const parsed = parseInt(res.digits, 10);
+                        setLoyaltyTargetWarning('');
                         setFormError('');
                         setLoyaltyDraft(prev => ({
                           ...prev,
@@ -1883,6 +1957,12 @@ export default function StoreSettingsTab({
                       disabled={saving || !loyaltyLoaded}
                       className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none tabular-nums"
                     />
+                    {loyaltyTargetWarning && (
+                      <p id="settings-loyalty-target-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                        <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{loyaltyTargetWarning}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-col gap-1.5">
@@ -1898,24 +1978,33 @@ export default function StoreSettingsTab({
                         name="loyalty_reward_discount_amount"
                         type="text"
                         inputMode="numeric"
+                        aria-invalid={loyaltyRewardWarning ? 'true' : undefined}
+                        aria-describedby={loyaltyRewardWarning ? 'settings-loyalty-reward-error' : undefined}
                         value={
                           loyaltyDraft.reward_discount_amount > 0
                             ? loyaltyDraft.reward_discount_amount.toLocaleString('id-ID')
                             : ''
                         }
                         onChange={e => {
-                          const raw = e.target.value;
-                          if (/[\u2212-]/.test(raw)) {
-                            setFormError('Potongan hadiah stempel tidak boleh negatif.');
+                          const prevValue =
+                            loyaltyDraft.reward_discount_amount > 0
+                              ? String(loyaltyDraft.reward_discount_amount)
+                              : '';
+                          const res = sanitizeNumericFieldInput(e.target.value, {
+                            kind: 'currency',
+                            previousValue: prevValue,
+                          });
+                          if (res.warning) {
+                            const msg = res.hadNegativeSign
+                              ? 'Potongan hadiah stempel tidak boleh negatif.'
+                              : 'Potongan hadiah stempel hanya boleh berisi angka.';
+                            setLoyaltyRewardWarning(msg);
+                            setFormError(msg);
                             return;
                           }
-                          if (/[^0-9.,\s]/.test(raw)) {
-                            setFormError('Potongan hadiah stempel hanya boleh berisi angka.');
-                            return;
-                          }
-                          const digits = raw.replace(/[^0-9]/g, '');
+                          setLoyaltyRewardWarning('');
                           setFormError('');
-                          setLoyaltyDraft(prev => ({ ...prev, reward_discount_amount: Number(digits) || 0 }));
+                          setLoyaltyDraft(prev => ({ ...prev, reward_discount_amount: Number(res.digits) || 0 }));
                           setSavedNotice(false);
                         }}
                         placeholder="5.000"
@@ -1923,6 +2012,12 @@ export default function StoreSettingsTab({
                         className="w-full min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg pl-9 pr-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none tabular-nums"
                       />
                     </div>
+                    {loyaltyRewardWarning && (
+                      <p id="settings-loyalty-reward-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                        <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{loyaltyRewardWarning}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-col gap-1.5">
@@ -1938,24 +2033,33 @@ export default function StoreSettingsTab({
                         name="loyalty_min_spend_per_stamp"
                         type="text"
                         inputMode="numeric"
+                        aria-invalid={loyaltyMinSpendWarning ? 'true' : undefined}
+                        aria-describedby={loyaltyMinSpendWarning ? 'settings-loyalty-min-spend-error' : undefined}
                         value={
                           loyaltyDraft.min_spend_per_stamp >= 0
                             ? loyaltyDraft.min_spend_per_stamp.toLocaleString('id-ID')
                             : ''
                         }
                         onChange={e => {
-                          const raw = e.target.value;
-                          if (/[\u2212-]/.test(raw)) {
-                            setFormError('Minimal belanja per stempel tidak boleh negatif.');
+                          const prevValue =
+                            loyaltyDraft.min_spend_per_stamp >= 0
+                              ? String(loyaltyDraft.min_spend_per_stamp)
+                              : '';
+                          const res = sanitizeNumericFieldInput(e.target.value, {
+                            kind: 'currency',
+                            previousValue: prevValue,
+                          });
+                          if (res.warning) {
+                            const msg = res.hadNegativeSign
+                              ? 'Minimal belanja per stempel tidak boleh negatif.'
+                              : 'Minimal belanja per stempel hanya boleh berisi angka.';
+                            setLoyaltyMinSpendWarning(msg);
+                            setFormError(msg);
                             return;
                           }
-                          if (/[^0-9.,\s]/.test(raw)) {
-                            setFormError('Minimal belanja per stempel hanya boleh berisi angka.');
-                            return;
-                          }
-                          const digits = raw.replace(/[^0-9]/g, '');
+                          setLoyaltyMinSpendWarning('');
                           setFormError('');
-                          setLoyaltyDraft(prev => ({ ...prev, min_spend_per_stamp: Number(digits) || 0 }));
+                          setLoyaltyDraft(prev => ({ ...prev, min_spend_per_stamp: Number(res.digits) || 0 }));
                           setSavedNotice(false);
                         }}
                         placeholder="10.000"
@@ -1963,6 +2067,12 @@ export default function StoreSettingsTab({
                         className="w-full min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg pl-9 pr-3 py-2 text-sm font-mono font-semibold text-on-surface focus:border-primary outline-none tabular-nums"
                       />
                     </div>
+                    {loyaltyMinSpendWarning && (
+                      <p id="settings-loyalty-min-spend-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                        <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{loyaltyMinSpendWarning}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -2235,6 +2345,9 @@ export default function StoreSettingsTab({
                     disabled={saving}
                     onClick={() => {
                       setSessionDurationHours(hours);
+                      setSessionHoursText(String(hours));
+                      setSessionHoursWarning('');
+                      setFormError('');
                       setSavedNotice(false);
                     }}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold transition-colors cursor-pointer ${
@@ -2257,14 +2370,29 @@ export default function StoreSettingsTab({
                 <input
                   id="settings-session-hours"
                   name="session_duration_hours"
-                  type="number"
-                  min={MIN_STORE_SESSION_HOURS}
-                  max={MAX_STORE_SESSION_HOURS}
-                  step={1}
-                  value={sessionDurationHours}
+                  type="text"
+                  inputMode="numeric"
+                  aria-invalid={sessionHoursWarning ? 'true' : undefined}
+                  aria-describedby={sessionHoursWarning ? 'settings-session-hours-error' : undefined}
+                  value={sessionHoursText}
                   onChange={e => {
-                    const parsed = parseInt(e.target.value, 10);
-                    setSessionDurationHours(Number.isFinite(parsed) ? parsed : MIN_STORE_SESSION_HOURS);
+                    const res = sanitizeNumericFieldInput(e.target.value, {
+                      kind: 'quantity',
+                      previousValue: sessionHoursText,
+                    });
+                    setSessionHoursText(res.digits);
+                    setSessionHoursWarning(res.warning ?? '');
+                    if (res.warning) {
+                      setFormError(res.warning);
+                      return;
+                    }
+                    setFormError('');
+                    if (res.digits === '') {
+                      setSessionDurationHours(0);
+                    } else {
+                      const parsed = parseInt(res.digits, 10);
+                      setSessionDurationHours(Number.isFinite(parsed) ? parsed : 0);
+                    }
                     setSavedNotice(false);
                   }}
                   disabled={saving}
@@ -2274,6 +2402,12 @@ export default function StoreSettingsTab({
                   jam (batas aman {MIN_STORE_SESSION_HOURS}–{MAX_STORE_SESSION_HOURS} jam)
                 </span>
               </div>
+              {sessionHoursWarning && (
+                <p id="settings-session-hours-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                  <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{sessionHoursWarning}</span>
+                </p>
+              )}
             </div>
 
             <div className="pt-3 border-t border-outline-variant flex flex-col gap-3">
@@ -2349,21 +2483,37 @@ export default function StoreSettingsTab({
                     id="settings-shift-early-threshold"
                     type="text"
                     inputMode="numeric"
+                    aria-invalid={shiftEarlyWarning ? 'true' : undefined}
+                    aria-describedby={shiftEarlyWarning ? 'settings-shift-early-threshold-error' : undefined}
                     value={shiftEarlyCloseThresholdMinutes}
                     onChange={e => {
-                      const raw = e.target.value;
-                      if (/^\d*$/.test(raw)) {
-                        setShiftEarlyCloseThresholdMinutes(raw);
-                        setFormError('');
-                        setSavedNotice(false);
-                      } else {
-                        setFormError('Toleransi tutup shift hanya boleh berisi angka bulat.');
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'quantity',
+                        previousValue: shiftEarlyCloseThresholdMinutes,
+                      });
+                      setShiftEarlyCloseThresholdMinutes(res.digits);
+                      if (res.warning) {
+                        const msg = res.hadNegativeSign
+                          ? 'Toleransi tutup shift tidak boleh negatif (minus).'
+                          : 'Toleransi tutup shift hanya boleh berisi angka bulat.';
+                        setShiftEarlyWarning(msg);
+                        setFormError(msg);
+                        return;
                       }
+                      setShiftEarlyWarning('');
+                      setFormError('');
+                      setSavedNotice(false);
                     }}
                     disabled={saving}
                     placeholder="30"
                     className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none tabular-nums"
                   />
+                  {shiftEarlyWarning && (
+                    <p id="settings-shift-early-threshold-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                      <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{shiftEarlyWarning}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-1.5">
@@ -2374,21 +2524,37 @@ export default function StoreSettingsTab({
                     id="settings-shift-min-duration"
                     type="text"
                     inputMode="numeric"
+                    aria-invalid={shiftMinDurationWarning ? 'true' : undefined}
+                    aria-describedby={shiftMinDurationWarning ? 'settings-shift-min-duration-error' : undefined}
                     value={shiftMinDurationMinutes}
                     onChange={e => {
-                      const raw = e.target.value;
-                      if (/^\d*$/.test(raw)) {
-                        setShiftMinDurationMinutes(raw);
-                        setFormError('');
-                        setSavedNotice(false);
-                      } else {
-                        setFormError('Durasi minimal shift hanya boleh berisi angka bulat.');
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'quantity',
+                        previousValue: shiftMinDurationMinutes,
+                      });
+                      setShiftMinDurationMinutes(res.digits);
+                      if (res.warning) {
+                        const msg = res.hadNegativeSign
+                          ? 'Durasi minimal shift tidak boleh negatif (minus).'
+                          : 'Durasi minimal shift hanya boleh berisi angka bulat.';
+                        setShiftMinDurationWarning(msg);
+                        setFormError(msg);
+                        return;
                       }
+                      setShiftMinDurationWarning('');
+                      setFormError('');
+                      setSavedNotice(false);
                     }}
                     disabled={saving}
                     placeholder="0"
                     className="min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none tabular-nums"
                   />
+                  {shiftMinDurationWarning && (
+                    <p id="settings-shift-min-duration-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                      <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{shiftMinDurationWarning}</span>
+                    </p>
+                  )}
                 </div>
               </div>
               <span className="text-[0.6875rem] text-on-surface-variant">
@@ -2603,25 +2769,37 @@ export default function StoreSettingsTab({
                             </label>
                             <input
                               id="desktop-tcp-port"
-                              type="number"
-                              min={1}
-                              max={65535}
-                              value={desktopConfig.printer_tcp_port}
+                              type="text"
+                              inputMode="numeric"
+                              aria-invalid={tcpPortWarning ? 'true' : undefined}
+                              aria-describedby={tcpPortWarning ? 'desktop-tcp-port-error' : undefined}
+                              value={tcpPortText}
                               onChange={e => {
-                                const parsed = parseInt(e.target.value, 10);
+                                const res = sanitizeNumericFieldInput(e.target.value, {
+                                  kind: 'quantity',
+                                  previousValue: tcpPortText,
+                                });
+                                setTcpPortText(res.digits);
+                                setTcpPortWarning(res.warning ?? '');
+                                if (res.warning) return;
+                                const parsed = parseInt(res.digits, 10);
                                 setDesktopConfig(prev =>
                                   prev
                                     ? {
                                         ...prev,
-                                        printer_tcp_port: Number.isFinite(parsed)
-                                          ? parsed
-                                          : DEFAULT_TCP_PORT,
+                                        printer_tcp_port: Number.isFinite(parsed) ? parsed : 0,
                                       }
                                     : prev
                                 );
                               }}
                               className="min-h-[40px] bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none transition-colors tabular-nums"
                             />
+                            {tcpPortWarning && (
+                              <p id="desktop-tcp-port-error" role="alert" className="flex items-start gap-1 text-[0.6875rem] text-error font-medium">
+                                <AlertCircle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                                <span>{tcpPortWarning}</span>
+                              </p>
+                            )}
                           </div>
                         </>
                       )}

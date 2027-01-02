@@ -255,13 +255,17 @@ export async function DELETE(
     return apiError('invalid_id', 'ID cabang tidak valid.', 400);
   }
 
-  let body: { confirmName?: unknown } = {};
+  let body: unknown = null;
   try {
-    body = (await req.json()) as { confirmName?: unknown };
+    body = await req.json();
   } catch {
     return apiError('invalid_json', 'Format konfirmasi penghapusan tidak valid.', 400);
   }
-  const confirmName = typeof body.confirmName === 'string' ? body.confirmName.trim() : '';
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return apiError('invalid_json', 'Format konfirmasi penghapusan tidak valid.', 400);
+  }
+  const rawConfirmName = (body as { confirmName?: unknown }).confirmName;
+  const confirmName = typeof rawConfirmName === 'string' ? rawConfirmName.trim() : '';
 
   if (outletId === tenantContext.outletId) {
     return apiError(
@@ -330,7 +334,7 @@ export async function DELETE(
     const staffRes = await client.query<{ cnt: number }>(
       `SELECT COUNT(*)::int AS cnt
        FROM core.tenant_memberships
-       WHERE tenant_id = $1 AND outlet_id = $2 AND role <> 'owner'`,
+       WHERE tenant_id = $1 AND outlet_id = $2 AND role <> 'owner' AND is_active = true`,
       [tenantContext.tenantId, outletId]
     );
     if (Number(staffRes.rows[0]?.cnt ?? 0) > 0) {
@@ -356,6 +360,17 @@ export async function DELETE(
     );
     await client.query(
       'DELETE FROM core.sessions WHERE tenant_id = $1 AND outlet_id = $2',
+      [tenantContext.tenantId, outletId]
+    );
+    await client.query(
+      `DELETE FROM core.tenant_memberships
+       WHERE tenant_id = $1 AND outlet_id = $2 AND is_active = false AND role <> 'owner'`,
+      [tenantContext.tenantId, outletId]
+    );
+    await client.query(
+      `UPDATE core.tenant_memberships
+       SET outlet_id = NULL
+       WHERE tenant_id = $1 AND outlet_id = $2 AND role = 'owner'`,
       [tenantContext.tenantId, outletId]
     );
     await client.query(

@@ -145,7 +145,7 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
     if (branchFilter === 'unassigned') {
       return staff.filter(m => !m.outlet_id);
     }
-    return staff.filter(m => m.outlet_id === branchFilter || m.role === 'owner');
+    return staff.filter(m => m.outlet_id === branchFilter || (m.role === 'owner' && !m.outlet_id));
   }, [staff, branchFilter]);
 
   const openCreateModal = () => {
@@ -292,7 +292,11 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
         const nextOutletLabel =
           outlets.find(o => o.id === resolvedOutletPayload)?.name ||
           (role === 'owner' ? 'Semua Cabang' : 'Cabang Utama');
-        changes.push(`Cabang: ${prevOutletLabel} → ${nextOutletLabel} (sesi aktif akan dicabut)`);
+        changes.push(
+          resolvedOutletPayload && !roleChanged
+            ? `Cabang: ${prevOutletLabel} → ${nextOutletLabel} (sesi aktif dimigrasikan otomatis ke cabang baru)`
+            : `Cabang: ${prevOutletLabel} → ${nextOutletLabel} (sesi aktif akan dicabut)`
+        );
       }
       if (pinChanged) {
         changes.push('Password / PIN akun akan di-reset');
@@ -439,7 +443,27 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant/40">
-              {filteredStaff.map(member => {
+              {filteredStaff.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-on-surface-variant text-xs">
+                    <div className="flex flex-col items-center gap-2">
+                      <UserCog size={20} className="text-on-surface-variant" aria-hidden="true" />
+                      <p className="text-sm font-medium text-on-surface">
+                        Tidak ada karyawan pada filter cabang ini.
+                      </p>
+                      {branchFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setBranchFilter('all')}
+                          className="mt-1 px-3.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold cursor-pointer"
+                        >
+                          Tampilkan Semua Cabang
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredStaff.map(member => {
                 const isSelf = member.id === currentUserId;
                 return (
                   <tr key={member.id} className="hover:bg-surface-container-high/50 transition-colors">
@@ -693,7 +717,7 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
             </select>
             <p className="text-[0.6875rem] text-on-surface-variant leading-snug">
               {editing
-                ? 'Memindahkan cabang karyawan akan otomatis mencabut sesi aktifnya agar data stok cabang tetap sinkron.'
+                ? 'Memindahkan karyawan ke cabang lain akan otomatis memigrasikan sesi aktifnya ke cabang baru (sesi hanya dicabut jika peran/PIN diubah atau akses pemilik diubah ke Semua Cabang).'
                 : 'Akun Admin Toko, Kasir, dan Staf Gudang hanya dapat mengakses data milik cabang ini.'}
             </p>
           </div>

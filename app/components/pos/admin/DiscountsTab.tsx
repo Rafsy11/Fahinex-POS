@@ -719,7 +719,14 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
                     type="text"
                     inputMode="numeric"
                     value={formatCurrencyInput(discountValue)}
-                    onChange={e => setDiscountValue(stripNonDigits(e.target.value))}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'currency',
+                        previousValue: discountValue,
+                      });
+                      setDiscountValue(res.digits);
+                      setDiscountFormError(res.warning ?? '');
+                    }}
                     placeholder="Contoh: 5.000"
                     disabled={savingDiscount}
                     required
@@ -763,7 +770,14 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
                     type="text"
                     inputMode="numeric"
                     value={formatCurrencyInput(discountMinPurchase)}
-                    onChange={e => setDiscountMinPurchase(stripNonDigits(e.target.value))}
+                    onChange={e => {
+                      const res = sanitizeNumericFieldInput(e.target.value, {
+                        kind: 'currency',
+                        previousValue: discountMinPurchase,
+                      });
+                      setDiscountMinPurchase(res.digits);
+                      setDiscountFormError(res.warning ?? '');
+                    }}
                     placeholder="0"
                     disabled={savingDiscount}
                     className="w-full bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 pl-10 text-on-surface text-sm font-mono tabular-nums focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/50"
