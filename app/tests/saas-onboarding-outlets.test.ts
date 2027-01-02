@@ -299,6 +299,37 @@ test('Chunk 4 SaaS self-service signup, email login, multi-outlet isolation, exp
       );
       assert.equal(prod2Res.status, 201, await prod2Res.clone().text());
 
+      // Seed 1 sale inside Outlet 1 while checking /api/outlets from active Outlet 2
+      const prod1Id = (await prod1Res.json()).id as string;
+      const saleOutlet1Id = '00000000-0000-4000-8000-000000000901';
+      await client.query(
+        `INSERT INTO warung.sales (
+           id, transaction_code, cashier_id, subtotal, total_amount,
+           payment_method, payment_received, status, tenant_id, outlet_id
+         ) VALUES ($1, 'TRX-OUTLET1-001', $2, 22000, 22000, 'cash', 22000, 'completed', $3, $4)`,
+        [saleOutlet1Id, ownerId, tenantId, outlet1Id]
+      );
+      assert.ok(prod1Id);
+
+      // Owner must see accurate product & sales counts across ALL branches of their tenant
+      const outletsFromOutlet2Res = await outletsGet(
+        new NextRequest('http://localhost:3000/api/outlets', { headers: headersOutlet2 })
+      );
+      assert.equal(outletsFromOutlet2Res.status, 200);
+      const outletsFromOutlet2 = (await outletsFromOutlet2Res.json()).items as Array<{
+        id: string;
+        product_count: number;
+        sales_count: number;
+      }>;
+      const outlet1Summary = outletsFromOutlet2.find(o => o.id === outlet1Id);
+      const outlet2Summary = outletsFromOutlet2.find(o => o.id === outlet2Id);
+      assert.ok(outlet1Summary);
+      assert.ok(outlet2Summary);
+      assert.equal(outlet1Summary.product_count, 1);
+      assert.equal(outlet1Summary.sales_count, 1);
+      assert.equal(outlet2Summary.product_count, 1);
+      assert.equal(outlet2Summary.sales_count, 0);
+
       // Cannot deactivate default branch; cross-tenant patch returns 404
       const blockDefault = await outletPatch(
         new NextRequest(`http://localhost:3000/api/outlets/${outlet1Id}`, {
@@ -399,7 +430,11 @@ test('Chunk 4 SaaS self-service signup, email login, multi-outlet isolation, exp
         })
       );
       assert.equal(closeRes.status, 200, await closeRes.clone().text());
-      assert.equal(closeRes.headers.get('clear-site-data'), '"cookies", "storage", "cache"');
+      assert.equal(closeRes.headers.get('clear-site-data'), '"storage", "cache"');
+      const closeSetCookie = closeRes.headers.get('set-cookie') ?? '';
+      assert.match(closeSetCookie, /pos_session=/i);
+      assert.match(closeSetCookie, /max-age=0/i);
+      assert.equal(closeSetCookie.includes('fahinex_platform_admin'), false);
 
       // Existing cookie is immediately rejected by proxy
       assert.equal(

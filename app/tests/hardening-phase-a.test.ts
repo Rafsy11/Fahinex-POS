@@ -138,7 +138,11 @@ test('Phase A backend routes enforce RBAC, validation, manual items, discount po
         })
       );
       assert.equal(logoutRes.status, 200);
-      assert.equal(logoutRes.headers.get('clear-site-data'), '"cookies", "storage", "cache"');
+      assert.equal(logoutRes.headers.get('clear-site-data'), '"storage", "cache"');
+      const setCookie = logoutRes.headers.get('set-cookie') ?? '';
+      assert.match(setCookie, /pos_session=/i);
+      assert.match(setCookie, /max-age=0/i);
+      assert.equal(setCookie.includes('fahinex_platform_admin'), false);
     });
 
     await t.test('RBAC blocks cashier escalation and strips owner margin/cost fields', async () => {
