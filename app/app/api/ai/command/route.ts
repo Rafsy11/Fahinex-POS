@@ -19,6 +19,7 @@ import {
   signAiConfirmationToken,
   verifyAiConfirmationToken,
 } from '@/lib/ai/confirmation';
+import { isAiAssistantFeatureEnabled } from '@/lib/ai/feature';
 import { jakartaDate } from '@/lib/date';
 import { queryShiftCashSummary } from '@/lib/cashier-session';
 
@@ -254,6 +255,14 @@ async function classifyWithLlm(systemPrompt: string): Promise<AiIntent | null> {
 export async function POST(req: Request) {
   const forbidden = requireRole(req, ['owner']);
   if (forbidden) return forbidden;
+
+  if (!isAiAssistantFeatureEnabled()) {
+    return apiError(
+      'feature_disabled',
+      'Fitur Asisten AI (Velo) sedang dinonaktifkan sementara.',
+      403
+    );
+  }
 
   const rateLimited = enforceRateLimit(req, 'AI_COMMAND', '/api/ai/command');
   if (rateLimited) return rateLimited;

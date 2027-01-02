@@ -117,20 +117,27 @@ test('upgrade preserves existing rows; financial routes keep ledger invariants',
       assert.equal((await cancel(req({saleId:splitBody.saleId}))).status,200);
     });
     await t.test('AI mutations require signed HMAC token, reject retired SETTLE_DEBT_EXEC, and reject non-positive stock quantities',async()=>{
-      // Unverified confirmed=true without server-issued HMAC token must be rejected
-      const forged=await ai(req({prompt:'tambah stok',productId:product,action:'RESTOCK',quantity:5,confirmed:true}));
-      assert.equal(forged.status,403);
-      // Retired SETTLE_DEBT_EXEC action is rejected even with signed token
-      const retiredToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'SETTLE_DEBT_EXEC',targetId:customer,quantity:7000});
-      assert.equal((await ai(req({prompt:'bayar hutang',productId:customer,action:'SETTLE_DEBT_EXEC',quantity:7000,confirmed:true,confirmationToken:retiredToken}))).status,400);
-      // Signed RESTOCK with positive qty succeeds and writes stock_movements
-      const validToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'RESTOCK',targetId:product,quantity:2,movementType:'restock'});
-      const okRes=await ai(req({prompt:'tambah stok test 2',productId:product,action:'RESTOCK',quantity:2,confirmed:true,confirmationToken:validToken}));
-      assert.equal(okRes.status,200,await okRes.clone().text());
-      assert.equal(Number((await client.query('SELECT stock_qty FROM warung.products WHERE id=$1',[product])).rows[0].stock_qty),101);
-      // Signed RESTOCK with negative qty must be rejected
-      const negToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'RESTOCK',targetId:product,quantity:-1});
-      assert.ok((await ai(req({prompt:'tambah',productId:product,action:'RESTOCK',quantity:-1,confirmed:true,confirmationToken:negToken}))).status>=400);
+      const prevAiFlag=process.env.ENABLE_AI_ASSISTANT;
+      process.env.ENABLE_AI_ASSISTANT='true';
+      try {
+        // Unverified confirmed=true without server-issued HMAC token must be rejected
+        const forged=await ai(req({prompt:'tambah stok',productId:product,action:'RESTOCK',quantity:5,confirmed:true}));
+        assert.equal(forged.status,403);
+        // Retired SETTLE_DEBT_EXEC action is rejected even with signed token
+        const retiredToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'SETTLE_DEBT_EXEC',targetId:customer,quantity:7000});
+        assert.equal((await ai(req({prompt:'bayar hutang',productId:customer,action:'SETTLE_DEBT_EXEC',quantity:7000,confirmed:true,confirmationToken:retiredToken}))).status,400);
+        // Signed RESTOCK with positive qty succeeds and writes stock_movements
+        const validToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'RESTOCK',targetId:product,quantity:2,movementType:'restock'});
+        const okRes=await ai(req({prompt:'tambah stok test 2',productId:product,action:'RESTOCK',quantity:2,confirmed:true,confirmationToken:validToken}));
+        assert.equal(okRes.status,200,await okRes.clone().text());
+        assert.equal(Number((await client.query('SELECT stock_qty FROM warung.products WHERE id=$1',[product])).rows[0].stock_qty),101);
+        // Signed RESTOCK with negative qty must be rejected
+        const negToken=signAiConfirmationToken({userId:owner,tenantId:DEFAULT_TENANT_ID,outletId:DEFAULT_OUTLET_ID,action:'RESTOCK',targetId:product,quantity:-1});
+        assert.ok((await ai(req({prompt:'tambah',productId:product,action:'RESTOCK',quantity:-1,confirmed:true,confirmationToken:negToken}))).status>=400);
+      } finally {
+        if (prevAiFlag === undefined) delete process.env.ENABLE_AI_ASSISTANT;
+        else process.env.ENABLE_AI_ASSISTANT = prevAiFlag;
+      }
     });
     await t.test('pending consignment excluded; cashier cancellation restores stock and cleans consignment ledger',async()=>{
       await client.query('UPDATE warung.products SET is_consignment=true,consignment_supplier_name=$1,consignment_cost_share=6000 WHERE id=$2',['Supplier',product]);

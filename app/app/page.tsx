@@ -708,7 +708,9 @@ export default function PosDashboard() {
             userRole: typeof data.role === 'string' ? data.role : 'cashier',
           });
           setProductCacheScope(nextTenantId, nextOutletId);
-          setAiAssistantEnabled(data.features?.ai_assistant === true);
+          const nextAiEnabled = data.features?.ai_assistant === true;
+          setAiAssistantEnabled(nextAiEnabled);
+          if (!nextAiEnabled) setIsAiOpen(false);
           setLocalCupsPrintEnabled(data.features?.local_cups_print === true);
           setUserRole(data.role);
           setUserId(data.id);
@@ -2720,7 +2722,7 @@ export default function PosDashboard() {
       });
     },
     onAltC:   () => setIsCalculatorOpen(prev => !prev),
-    onF6:     () => { if (aiAssistantEnabled && isOwnerRole(userRole)) setIsAiOpen(prev => !prev); },
+    onF6:     aiAssistantEnabled && isOwnerRole(userRole) ? () => setIsAiOpen(prev => !prev) : undefined,
     onF7:     handleF7,
     onF8:     () => setIsShortcutsOpen(prev => !prev),
     onF9:     () => window.dispatchEvent(new CustomEvent('hotkey-focus-payment')),

@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/rbac';
 import { withTenantRead } from '@/lib/transaction';
 import { apiError } from '@/lib/api/response';
 import { DEFAULT_GRACE_DAYS, evaluateTenantSubscription } from '@/lib/saas/plans';
+import { isAiAssistantEnabled } from '@/lib/ai/feature';
 
 export async function GET(req: Request) {
   const { errorResponse, userId, tenantContext } = requireAuth(req);
@@ -91,7 +92,7 @@ export async function GET(req: Request) {
     });
 
     const features = {
-      ai_assistant: Boolean(process.env.GEMINI_API_KEY?.trim() || process.env.AI_API_KEY?.trim()),
+      ai_assistant: isAiAssistantEnabled(),
       local_cups_print: process.env.ENABLE_LOCAL_CUPS_PRINT === 'true',
     };
 
