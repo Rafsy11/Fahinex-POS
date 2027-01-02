@@ -13,6 +13,8 @@ export interface ConfirmDialogProps {
   title: string;
   /** Explanation text describing the consequence of confirming */
   description: string;
+  /** Optional structured impact preview (e.g. before -> after summary) */
+  details?: React.ReactNode;
   /** Primary action button label */
   confirmLabel?: string;
   /** Cancel action button label */
@@ -48,6 +50,7 @@ export default function ConfirmDialog({
   open,
   title,
   description,
+  details,
   confirmLabel = 'Lanjutkan',
   cancelLabel = 'Batal',
   tone = 'primary',
@@ -56,6 +59,7 @@ export default function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const isDanger = tone === 'danger';
+  const descId = React.useId();
 
   return (
     <ModalDialog
@@ -78,6 +82,8 @@ export default function ConfirmDialog({
         <>
           <button
             type="button"
+            autoFocus={isDanger}
+            data-autofocus={isDanger ? 'true' : undefined}
             disabled={busy}
             onClick={onCancel}
             className="px-4 py-2.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-on-surface text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40"
@@ -86,8 +92,10 @@ export default function ConfirmDialog({
           </button>
           <button
             type="button"
-            autoFocus
+            autoFocus={!isDanger}
+            data-autofocus={!isDanger ? 'true' : undefined}
             disabled={busy}
+            aria-describedby={descId}
             onClick={() => void onConfirm()}
             className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
               isDanger
@@ -101,9 +109,10 @@ export default function ConfirmDialog({
         </>
       }
     >
-      <p className="text-sm text-on-surface-variant leading-relaxed break-words">
+      <p id={descId} className="text-sm text-on-surface-variant leading-relaxed break-words">
         {description}
       </p>
+      {details && <div className="mt-3">{details}</div>}
     </ModalDialog>
   );
 }
