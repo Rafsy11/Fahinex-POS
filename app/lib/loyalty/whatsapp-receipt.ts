@@ -259,7 +259,13 @@ export function buildWhatsAppReceiptText(
   }
 
   lines.push('------------------------');
-  const totalDiscount = (receipt.discount || 0) + (receipt.loyalty_reward_discount || 0);
+  const memberDisc = Math.max(0, Number(receipt.loyalty_member_discount || 0));
+  const cbRedeem = Math.max(0, Number(receipt.loyalty_cashback_redeemed || 0));
+  const stampReward =
+    typeof receipt.loyalty_stamp_reward_discount === 'number'
+      ? Math.max(0, receipt.loyalty_stamp_reward_discount)
+      : Math.max(0, Number(receipt.loyalty_reward_discount || 0) - memberDisc - cbRedeem);
+  const totalDiscount = (receipt.discount || 0) + stampReward + memberDisc + cbRedeem;
   const hasTax = typeof receipt.tax_amount === 'number' && receipt.tax_amount > 0;
   const taxAmt = hasTax ? receipt.tax_amount! : 0;
   const taxBaseVal = typeof receipt.tax_base_amount === 'number' ? receipt.tax_base_amount : receipt.total - taxAmt;
@@ -270,8 +276,14 @@ export function buildWhatsAppReceiptText(
     if (receipt.discount && receipt.discount > 0) {
       lines.push(`Diskon: -${fmtIdr(receipt.discount)}`);
     }
-    if (receipt.loyalty_reward_discount && receipt.loyalty_reward_discount > 0) {
-      lines.push(`Reward Stempel: -${fmtIdr(receipt.loyalty_reward_discount)}`);
+    if (stampReward > 0) {
+      lines.push(`Reward Stempel: -${fmtIdr(stampReward)}`);
+    }
+    if (memberDisc > 0) {
+      lines.push(`Diskon Member: -${fmtIdr(memberDisc)}`);
+    }
+    if (cbRedeem > 0) {
+      lines.push(`Pakai Cashback: -${fmtIdr(cbRedeem)}`);
     }
   }
   if (hasTax) {

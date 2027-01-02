@@ -122,17 +122,34 @@ export function generateEscPosCommands(
       ? ` ${Number.isInteger(data.tax_rate_pct) ? data.tax_rate_pct : data.tax_rate_pct.toLocaleString('id-ID')}%`
       : '';
 
-  if ((data.discount && data.discount > 0) || (data.loyalty_reward_discount && data.loyalty_reward_discount > 0)) {
+  const memberDisc = Math.max(0, Number(data.loyalty_member_discount || 0));
+  const cbRedeem = Math.max(0, Number(data.loyalty_cashback_redeemed || 0));
+  const hasExplicitStampField = typeof data.loyalty_stamp_reward_discount === 'number';
+  const stampReward = hasExplicitStampField
+    ? Math.max(0, data.loyalty_stamp_reward_discount!)
+    : Math.max(0, Number(data.loyalty_reward_discount || 0) - memberDisc - cbRedeem);
+  const totalLoyaltyDiscount = stampReward + memberDisc + cbRedeem;
+  // Preserve legacy "Reward Member" label only when a caller sends loyalty_reward_discount alone
+  const stampRewardLabel =
+    hasExplicitStampField || memberDisc > 0 || cbRedeem > 0 ? 'Reward Stempel' : 'Reward Member';
+
+  if ((data.discount && data.discount > 0) || totalLoyaltyDiscount > 0) {
     const subTotalVal =
       (data.tax_inclusive === false && hasTax ? data.total - taxAmt : data.total) +
       (data.discount || 0) +
-      (data.loyalty_reward_discount || 0);
+      totalLoyaltyDiscount;
     text += padLine('Subtotal', formatRp(subTotalVal), width) + '\n';
     if (data.discount && data.discount > 0) {
       text += padLine('Diskon', `-${formatRp(data.discount)}`, width) + '\n';
     }
-    if (data.loyalty_reward_discount && data.loyalty_reward_discount > 0) {
-      text += padLine('Reward Member', `-${formatRp(data.loyalty_reward_discount)}`, width) + '\n';
+    if (stampReward > 0) {
+      text += padLine(stampRewardLabel, `-${formatRp(stampReward)}`, width) + '\n';
+    }
+    if (memberDisc > 0) {
+      text += padLine('Diskon Member', `-${formatRp(memberDisc)}`, width) + '\n';
+    }
+    if (cbRedeem > 0) {
+      text += padLine('Pakai Cashback', `-${formatRp(cbRedeem)}`, width) + '\n';
     }
   }
   if (hasTax) {
@@ -150,9 +167,12 @@ export function generateEscPosCommands(
         : `${data.loyalty_stamp_balance}/${data.loyalty_stamps_target}`;
       text += padLine('Stempel', stampText, width) + '\n';
     }
-    if (Number(data.loyalty_cashback_earned || 0) > 0) {
-      text += padLine('Cashback', `+${formatRp(Number(data.loyalty_cashback_earned))}`, width) + '\n';
-      text += padLine('Saldo CB', formatRp(Number(data.loyalty_cashback_balance || 0)), width) + '\n';
+    const cbEarned = Number(data.loyalty_cashback_earned || 0);
+    if (cbEarned > 0) {
+      text += padLine('Cashback', `+${formatRp(cbEarned)}`, width) + '\n';
+    }
+    if (typeof data.loyalty_cashback_balance === 'number' && (cbEarned > 0 || cbRedeem > 0)) {
+      text += padLine('Saldo CB', formatRp(data.loyalty_cashback_balance), width) + '\n';
     }
   }
 

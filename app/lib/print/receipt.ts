@@ -39,14 +39,17 @@ export interface WarungReceiptData {
   customer_name?: string | null;
   customer_phone?: string | null;
   loyalty_reward_discount?: number;
+  loyalty_stamp_reward_discount?: number;
   loyalty_stamps_earned?: number;
   loyalty_stamps_redeemed?: number;
+  loyalty_total_visits?: number;
   loyalty_stamp_balance?: number;
   loyalty_stamps_target?: number;
   loyalty_cashback_earned?: number;
   loyalty_cashback_redeemed?: number;
   loyalty_cashback_balance?: number;
   loyalty_member_discount?: number;
+  loyalty_free_items?: Array<{ qty: number; product_name: string }>;
   tax_label?: string;
   tax_rate_pct?: number;
   tax_inclusive?: boolean;
@@ -110,7 +113,13 @@ export function buildPrintableReceiptHtml(
       `)
       .join('');
 
-    const totalDiscount = (data.discount || 0) + (data.loyalty_reward_discount || 0);
+    const memberDisc = Math.max(0, Number(data.loyalty_member_discount || 0));
+    const cbRedeem = Math.max(0, Number(data.loyalty_cashback_redeemed || 0));
+    const stampReward =
+      typeof data.loyalty_stamp_reward_discount === 'number'
+        ? Math.max(0, data.loyalty_stamp_reward_discount)
+        : Math.max(0, Number(data.loyalty_reward_discount || 0) - memberDisc - cbRedeem);
+    const totalDiscount = (data.discount || 0) + stampReward + memberDisc + cbRedeem;
     const hasTax = typeof data.tax_amount === 'number' && data.tax_amount > 0;
     const taxLabel = escapeHtml(data.tax_label || 'PPN');
     const taxRateText =
@@ -127,7 +136,9 @@ export function buildPrintableReceiptHtml(
       totalDiscount > 0
         ? `<div class="row"><span>Subtotal</span><span>${fmtRp(subtotalBeforeAdjust)}</span></div>
            ${data.discount && data.discount > 0 ? `<div class="row"><span>Diskon</span><span>-${fmtRp(data.discount)}</span></div>` : ''}
-           ${data.loyalty_reward_discount && data.loyalty_reward_discount > 0 ? `<div class="row"><span>Reward Stempel</span><span>-${fmtRp(data.loyalty_reward_discount)}</span></div>` : ''}`
+           ${stampReward > 0 ? `<div class="row"><span>Reward Stempel</span><span>-${fmtRp(stampReward)}</span></div>` : ''}
+           ${memberDisc > 0 ? `<div class="row"><span>Diskon Member</span><span>-${fmtRp(memberDisc)}</span></div>` : ''}
+           ${cbRedeem > 0 ? `<div class="row"><span>Pakai Cashback</span><span>-${fmtRp(cbRedeem)}</span></div>` : ''}`
         : '';
     const taxHtml = hasTax
       ? `<div class="row"><span>DPP</span><span>${fmtRp(taxBaseVal)}</span></div>

@@ -3,6 +3,18 @@ import { KASIR_OPERATOR_ROLES, requireRole, resolveTenantContext } from '@/lib/r
 import { withTenantRead } from '@/lib/transaction';
 import { apiError, parseUuidParam } from '@/lib/api/response';
 
+/**
+ * GET /api/sales/recover[?key=<checkout_key>]
+ * Recovers the cashier's oldest pending QRIS/Split sale (or a specific sale by `checkout_key`).
+ * When `sale.receipt_snapshot` is present, its spread preserves `loyalty` (including `total_visits`
+ * and `skipped_free_items`) and enriched `receipt` fields (`loyalty_stamp_reward_discount`,
+ * `loyalty_total_visits`, `loyalty_free_items`).
+ *
+ * @param req - Incoming Next.js request.
+ * @returns JSON `{ sale: ... | null }`.
+ * @example
+ * const res = await fetch('/api/sales/recover');
+ */
 export async function GET(req: NextRequest) {
   const denied = requireRole(req, KASIR_OPERATOR_ROLES);
   if (denied) return denied;
@@ -28,8 +40,15 @@ export async function GET(req: NextRequest) {
       );
       if (!rows.length) return { sale: null };
       const sale = rows[0];
-      if (sale.receipt_snapshot) {
-        return { sale: { ...sale.receipt_snapshot, status: sale.status } };
+      if (sale.receipt_snapshot && typeof sale.receipt_snapshot === 'object') {
+        const snapshot = sale.receipt_snapshot as Record<string, unknown>;
+        return {
+          sale: {
+            ...snapshot,
+            ...(snapshot.loyalty !== undefined ? { loyalty: snapshot.loyalty } : {}),
+            status: sale.status,
+          },
+        };
       }
       const items = await client.query(
         `SELECT COALESCE(si.custom_name, si.product_name_snapshot, p.name, 'Item Manual') as name,

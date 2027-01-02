@@ -585,6 +585,7 @@ export async function POST(request: NextRequest) {
         lifetime_stamps: number;
         cashback_balance: number;
         lifetime_cashback: number;
+        total_visits: number;
       } | null = null;
       let loyaltyProgram: LoyaltyProgramConfig = { ...DEFAULT_LOYALTY_PROGRAM };
       let loyaltyRewardDiscount = 0;
@@ -598,6 +599,7 @@ export async function POST(request: NextRequest) {
       let loyaltyStampsCostFreeItems = 0;
       let loyaltyShortfallForStamp = 0;
       let loyaltyNextBalance: number | undefined;
+      let loyaltyTotalVisits = 0;
       let freeItemAwards: FreeItemAward[] = [];
 
       if (customer_id) {
@@ -605,6 +607,7 @@ export async function POST(request: NextRequest) {
           `SELECT id, name, phone, phone_normalized, stamp_balance, lifetime_stamps,
                   COALESCE(cashback_balance, 0)::float AS cashback_balance,
                   COALESCE(lifetime_cashback, 0)::float AS lifetime_cashback,
+                  COALESCE(total_visits, 0)::int AS total_visits,
                   is_active
            FROM warung.customers
            WHERE id = $1
@@ -634,6 +637,7 @@ export async function POST(request: NextRequest) {
           lifetime_stamps: Number(row.lifetime_stamps || 0),
           cashback_balance: Number(row.cashback_balance || 0),
           lifetime_cashback: Number(row.lifetime_cashback || 0),
+          total_visits: Number(row.total_visits || 0),
         };
 
         const progRes = await client.query(
@@ -1085,6 +1089,7 @@ export async function POST(request: NextRequest) {
 
       // Grant eligible free-item member benefits (unit_price=0, subtotal=0) with FEFO stock deduction
       const grantedFreeItems: FreeItemAward[] = [];
+      const skippedFreeItems: Array<{ product_name: string; reason: string }> = [];
       let actualStampsCostFreeItems = 0;
       for (const fi of freeItemAwards) {
         const freeProdRes = await client.query<{
@@ -1101,7 +1106,20 @@ export async function POST(request: NextRequest) {
           [fi.product_id]
         );
         const fp = freeProdRes.rows[0];
-        if (!fp || !fp.is_active || Number(fp.stock_qty || 0) < fi.qty) {
+        if (!fp) {
+          skippedFreeItems.push({ product_name: fi.product_name, reason: 'Produk tidak ditemukan' });
+          continue;
+        }
+        if (!fp.is_active) {
+          skippedFreeItems.push({ product_name: fp.name, reason: 'Produk nonaktif' });
+          continue;
+        }
+        const availStock = Number(fp.stock_qty || 0);
+        if (availStock < fi.qty) {
+          skippedFreeItems.push({
+            product_name: fp.name,
+            reason: availStock <= 0 ? 'Stok habis' : 'Stok tidak mencukupi',
+          });
           continue;
         }
         const freeIns = await client.query<{ id: number }>(
@@ -1216,7 +1234,7 @@ export async function POST(request: NextRequest) {
         }
         cashbackNextBalance = runningCashback;
 
-        await client.query(
+        const custUpdateRes = await client.query<{ total_visits: number }>(
           `UPDATE warung.customers
            SET stamp_balance = $1,
                lifetime_stamps = lifetime_stamps + $2,
@@ -1225,9 +1243,11 @@ export async function POST(request: NextRequest) {
                total_visits = total_visits + 1,
                last_visit_at = now(),
                updated_at = now()
-           WHERE id = $3`,
+           WHERE id = $3
+           RETURNING total_visits`,
           [runningBalance, loyaltyStampsEarned, loyaltyCustomer.id, runningCashback, cashbackEarned]
         );
+        loyaltyTotalVisits = Number(custUpdateRes.rows[0]?.total_visits ?? loyaltyCustomer.total_visits + 1);
       }
 
       const cashier = await client.query('SELECT full_name, username FROM core.users WHERE id=$1', [cashier_id]);
@@ -1255,6 +1275,8 @@ export async function POST(request: NextRequest) {
               cashback_earned: cashbackEarned,
               cashback_balance: cashbackNextBalance ?? loyaltyCustomer.cashback_balance,
               free_items: grantedFreeItems,
+              skipped_free_items: skippedFreeItems,
+              total_visits: loyaltyTotalVisits,
               reward_unlocked:
                 (loyaltyNextBalance ?? loyaltyCustomer.stamp_balance) >= loyaltyProgram.stamps_target,
               shortfall_for_stamp: loyaltyShortfallForStamp,
@@ -1290,12 +1312,18 @@ export async function POST(request: NextRequest) {
                 customer_name: loyaltyCustomer.name,
                 customer_phone: loyaltyCustomer.phone,
                 loyalty_reward_discount: loyaltyRewardDiscount,
+                loyalty_stamp_reward_discount: stampRewardDiscount,
                 loyalty_stamps_earned: loyaltyStampsEarned,
                 loyalty_stamps_redeemed: totalStampsRedeemedFinal,
+                loyalty_total_visits: loyaltyTotalVisits,
                 loyalty_cashback_earned: cashbackEarned,
                 loyalty_cashback_redeemed: cashbackRedeemed,
                 loyalty_cashback_balance: cashbackNextBalance ?? loyaltyCustomer.cashback_balance,
                 loyalty_member_discount: memberDiscountAmount,
+                loyalty_free_items: grantedFreeItems.map(fi => ({
+                  qty: fi.qty,
+                  product_name: fi.product_name,
+                })),
                 loyalty_stamp_balance: loyaltyNextBalance ?? loyaltyCustomer.stamp_balance,
                 loyalty_stamps_target: loyaltyProgram.stamps_target,
               }

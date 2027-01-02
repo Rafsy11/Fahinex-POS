@@ -234,19 +234,22 @@ export default function LoyaltyCustomerPicker({
 
         {/* Visual Stamp Strip + Explicit Progress Feedback (`QA-05`) */}
         <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
+          <div className="flex items-center justify-between flex-wrap gap-x-2 gap-y-0.5 text-[0.6875rem]">
             <span className="font-mono font-semibold text-on-surface tabular-nums">
               {current}/{target} → {evaluation.nextStampBalance}/{target} stempel
               {evaluation.stampsEarned > 0 && (
                 <span className="text-success ml-1">(+{evaluation.stampsEarned})</span>
               )}
             </span>
-            {evaluation.shortfallForStamp > 0 && !redeemReward && (
-              <span className="text-on-surface-variant text-right leading-snug">
-                +Rp {evaluation.shortfallForStamp.toLocaleString('id-ID')} lagi untuk +1 stempel
-              </span>
-            )}
+            <span className="text-on-surface-variant font-medium shrink-0 tabular-nums">
+              Pembelian ke-{(selectedCustomer.total_visits ?? 0) + 1}
+            </span>
           </div>
+          {evaluation.shortfallForStamp > 0 && !redeemReward && (
+            <span className="text-[0.6875rem] text-on-surface-variant leading-snug">
+              +Rp {evaluation.shortfallForStamp.toLocaleString('id-ID')} lagi untuk +1 stempel
+            </span>
+          )}
 
           {evaluation.stampsEarned > 0 && !redeemReward && (
             <p className="text-[0.6875rem] font-medium text-success leading-snug">
