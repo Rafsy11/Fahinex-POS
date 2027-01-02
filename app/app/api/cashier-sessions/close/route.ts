@@ -8,7 +8,8 @@ import { logAudit, getClientIp, getUserAgent } from '@/lib/audit-logger';
 import { apiError } from '@/lib/api/response';
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
-const EARLY_CLOSE_MAX_LOOKBACK_MINUTES = 360;
+const MINUTES_PER_DAY = 1440;
+const MAX_EARLY_CLOSE_WINDOW_MINUTES = 12 * 60;
 
 function parseHhMmToMinutes(value: string | null | undefined): number | null {
   if (!value || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
@@ -207,6 +208,7 @@ export async function POST(req: NextRequest) {
             0,
             Math.floor((closedAtDate.getTime() - openedAtDate.getTime()) / 60_000)
           );
+          const { minutes: openedMinutes } = getCurrentJakartaMinutes(openedAtDate);
           const { hhmm: closedAtHhMm, minutes: closedMinutes } = getCurrentJakartaMinutes(closedAtDate);
           const scheduledMinutes = parseHhMmToMinutes(policy.shift_closing_time);
           const thresholdMinutes = Number(policy.shift_early_close_threshold_minutes ?? 30);
@@ -215,11 +217,19 @@ export async function POST(req: NextRequest) {
           const reasons: string[] = [];
           let minutesEarly = 0;
           if (scheduledMinutes !== null) {
-            const diff = scheduledMinutes - closedMinutes;
-            if (diff > thresholdMinutes && diff <= EARLY_CLOSE_MAX_LOOKBACK_MINUTES) {
-              minutesEarly = diff;
+            const minutesUntilScheduledClose =
+              (scheduledMinutes - closedMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+            const scheduledWindowFromOpen =
+              (scheduledMinutes - openedMinutes + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+            if (
+              scheduledWindowFromOpen > 0 &&
+              durationMinutes < scheduledWindowFromOpen &&
+              minutesUntilScheduledClose > thresholdMinutes &&
+              minutesUntilScheduledClose <= MAX_EARLY_CLOSE_WINDOW_MINUTES
+            ) {
+              minutesEarly = minutesUntilScheduledClose;
               reasons.push(
-                `ditutup ${diff} menit lebih awal dari jadwal ${policy.shift_closing_time} WIB (pukul ${closedAtHhMm} WIB)`
+                `ditutup ${minutesUntilScheduledClose} menit lebih awal dari jadwal ${policy.shift_closing_time} WIB (pukul ${closedAtHhMm} WIB)`
               );
             }
           }
