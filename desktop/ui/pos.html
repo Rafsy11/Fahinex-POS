@@ -483,11 +483,11 @@
         <div class="grid-2">
           <div class="field">
             <label for="manual-qty">Jumlah</label>
-            <input id="manual-qty" type="number" min="1" max="10000" value="1" required>
+            <input id="manual-qty" type="text" inputmode="numeric" value="1" required>
           </div>
           <div class="field">
             <label for="manual-price">Harga Satuan (Rp)</label>
-            <input id="manual-price" type="number" min="1" step="1" required placeholder="5000">
+            <input id="manual-price" type="text" inputmode="numeric" required placeholder="5000">
           </div>
         </div>
         <p id="manual-item-error" role="alert" class="dialog-inline-status is-error hidden"></p>
