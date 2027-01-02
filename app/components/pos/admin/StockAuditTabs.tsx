@@ -80,6 +80,8 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [adjustQty, setAdjustQty] = useState('');
   const [adjustType, setAdjustType] = useState<MovementTypeOption>('restock');
+  const [adjustExpiry, setAdjustExpiry] = useState('');
+  const [adjustBatchCode, setAdjustBatchCode] = useState('');
   const [adjustNote, setAdjustNote] = useState('');
   const [adjustError, setAdjustError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -174,6 +176,8 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
     movementType: MovementTypeOption;
     qtyChange: number;
     note: string;
+    nearestExpiryDate?: string;
+    batchCode?: string;
   }) => {
     setSaving(true);
     setAdjustError('');
@@ -187,6 +191,12 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
           movementType: params.movementType,
           qtyChange: params.qtyChange,
           note: params.note,
+          ...(params.movementType === 'restock' && params.nearestExpiryDate
+            ? { nearestExpiryDate: params.nearestExpiryDate }
+            : {}),
+          ...(params.movementType === 'restock' && params.batchCode
+            ? { batchCode: params.batchCode }
+            : {}),
         }),
       });
 
@@ -194,6 +204,8 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
         onToast(`Penyesuaian stok produk "${params.product.name}" berhasil disimpan.`, 'success');
         setSelectedProduct(null);
         setAdjustQty('');
+        setAdjustExpiry('');
+        setAdjustBatchCode('');
         setAdjustNote('');
         onStockAdjusted?.();
         void fetchRecentAdjustments();
@@ -233,6 +245,8 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
       movementType: adjustType,
       qtyChange: adjustType === 'restock' ? Math.abs(parsedQty) : parsedQty,
       note: adjustNote.trim(),
+      nearestExpiryDate: adjustType === 'restock' && adjustExpiry ? adjustExpiry : undefined,
+      batchCode: adjustType === 'restock' && adjustBatchCode.trim() ? adjustBatchCode.trim() : undefined,
     };
 
     if (isShrinkageType || (adjustType === 'adjustment' && effectiveDelta < 0)) {
@@ -463,6 +477,39 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
                     : 'Gunakan tanda minus (-) untuk mengurangi atau angka positif untuk menambah stok opname.'}
               </span>
             </div>
+
+            {adjustType === 'restock' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="stock-adjust-expiry" className="text-xs font-medium text-on-surface-variant">
+                    Tanggal Kedaluwarsa Batch (Opsional)
+                  </label>
+                  <input
+                    id="stock-adjust-expiry"
+                    type="date"
+                    value={adjustExpiry}
+                    onChange={e => setAdjustExpiry(e.target.value)}
+                    disabled={saving}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="stock-adjust-batch-code" className="text-xs font-medium text-on-surface-variant">
+                    Kode Batch (Opsional)
+                  </label>
+                  <input
+                    id="stock-adjust-batch-code"
+                    type="text"
+                    maxLength={64}
+                    placeholder="Kosong = buat otomatis"
+                    value={adjustBatchCode}
+                    onChange={e => setAdjustBatchCode(e.target.value)}
+                    disabled={saving}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors placeholder:text-on-surface-variant/50"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="stock-adjust-note" className="text-xs font-medium text-on-surface-variant">

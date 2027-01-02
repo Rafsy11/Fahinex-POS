@@ -110,6 +110,7 @@ export default function CatalogPosView({
   const [catalogStockStr, setCatalogStockStr] = useState('10');
   const [catalogCostWarning, setCatalogCostWarning] = useState<string | null>(null);
   const [catalogStockWarning, setCatalogStockWarning] = useState<string | null>(null);
+  const [catalogExpiryDate, setCatalogExpiryDate] = useState('');
   const [catalogDraftTiers, setCatalogDraftTiers] = useState<DraftWholesaleTier[]>([]);
   const [catalogTierHasWarnings, setCatalogTierHasWarnings] = useState(false);
 
@@ -132,6 +133,7 @@ export default function CatalogPosView({
     setCatalogStockStr('10');
     setCatalogCostWarning(null);
     setCatalogStockWarning(null);
+    setCatalogExpiryDate('');
     setCatalogDraftTiers([]);
     setCatalogTierHasWarnings(false);
   }, []);
@@ -303,6 +305,7 @@ export default function CatalogPosView({
             cost_price: costPrice,
             stock_qty: stockQty,
             category: catalogCategory.trim() || 'Umum',
+            ...(catalogExpiryDate ? { nearest_expiry_date: catalogExpiryDate } : {}),
             ...(serializedTiers.payload.length > 0
               ? { pricing_tiers: serializedTiers.payload }
               : {}),
@@ -944,6 +947,19 @@ export default function CatalogPosView({
                       <span>{catalogStockWarning}</span>
                     </p>
                   )}
+                </div>
+                <div className="sm:col-span-2 flex flex-col gap-1">
+                  <label htmlFor="catalog-manual-expiry" className="text-[11px] font-semibold text-on-surface-variant">
+                    Tanggal Kedaluwarsa (Opsional)
+                  </label>
+                  <input
+                    id="catalog-manual-expiry"
+                    type="date"
+                    value={catalogExpiryDate}
+                    onChange={e => setCatalogExpiryDate(e.target.value)}
+                    disabled={submittingManual}
+                    className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                  />
                 </div>
                 <div className="sm:col-span-2 pt-1">
                   <WholesaleTiersEditor

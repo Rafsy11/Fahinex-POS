@@ -37,6 +37,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
   const [costStr, setCostStr]   = useState('');
   const [stockStr, setStockStr] = useState('');
   const [category, setCategory] = useState('Umum');
+  const [expiryDate, setExpiryDate] = useState('');
   const [fieldWarnings, setFieldWarnings] = useState<{
     cost?: string;
     stock?: string;
@@ -125,6 +126,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
           cost_price: cost,
           stock_qty: stock,
           category: normalizedCategory,
+          ...(expiryDate ? { nearest_expiry_date: expiryDate } : {}),
           ...(serializedTiers.payload.length > 0 ? { pricing_tiers: serializedTiers.payload } : {}),
         }),
       });
@@ -153,7 +155,7 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
     } finally {
       setSaving(false);
     }
-  }, [canSubmit, barcode, name, price, cost, stock, category, wholesaleTiers, onSaved]);
+  }, [canSubmit, barcode, name, price, cost, stock, category, expiryDate, wholesaleTiers, onSaved]);
 
   return (
     <ModalDialog
@@ -323,6 +325,20 @@ export default function QuickAddProductModal({ barcode, onSaved, onClose }: Quic
             placeholder="Pilih atau ketik kategori baru..."
             disabled={saving}
             inputClassName="w-full bg-surface-dim border border-outline-variant rounded-lg pl-3 pr-9 py-2.5 text-sm text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus:border-primary transition-colors disabled:opacity-50"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="input-quick-add-expiry" className="text-xs font-semibold text-on-surface-variant">
+            Tanggal Kedaluwarsa (Opsional)
+          </label>
+          <input
+            id="input-quick-add-expiry"
+            type="date"
+            value={expiryDate}
+            onChange={e => setExpiryDate(e.target.value)}
+            disabled={saving}
+            className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2.5 text-on-surface text-sm font-mono focus:border-primary outline-none transition-colors"
           />
         </div>
 

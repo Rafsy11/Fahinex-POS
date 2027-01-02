@@ -472,6 +472,9 @@ export default function BulkStockOpnamePanel({ onToast, onCommitted }: BulkStock
                               previousValue: raw,
                             });
                             setPhysicalInputs(prev => ({ ...prev, [p.id]: res.digits }));
+                            if (res.warning) {
+                              onToast(res.warning, 'info');
+                            }
                           }}
                           placeholder="—"
                           className="w-24 @xl:w-28 bg-surface-dim border border-outline-variant rounded-md px-2.5 py-1.5 text-right font-mono text-xs text-on-surface focus:border-primary outline-none"

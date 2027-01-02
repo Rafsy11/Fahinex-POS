@@ -20,6 +20,7 @@ import WholesaleTiersEditor, {
   serializeDraftTiers,
   type DraftWholesaleTier,
 } from '@/components/pos/WholesaleTiersEditor';
+import { useToast } from '@/components/ui/ToastProvider';
 
 const CameraScannerModal = dynamic(() => import('@/components/pos/CameraScannerModal'), { ssr: false });
 
@@ -33,6 +34,7 @@ function CartQtyInput({
   maxStock,
   describedById,
   onChangeQty,
+  onWarning,
 }: {
   itemId: string;
   itemName: string;
@@ -40,6 +42,7 @@ function CartQtyInput({
   maxStock?: number;
   describedById?: string;
   onChangeQty: (id: string, newQty: number) => void;
+  onWarning?: (msg: string) => void;
 }) {
   const [draft, setDraft] = useState<{ baseQty: number; text: string } | null>(null);
   const displayValue = draft && draft.baseQty === qty ? draft.text : String(qty);
@@ -48,17 +51,22 @@ function CartQtyInput({
   return (
     <input
       id={`input-qty-${itemId}`}
-      type="number"
+      type="text"
       inputMode="numeric"
-      min={1}
-      max={typeof maxStock === 'number' && maxStock > 0 ? maxStock : undefined}
-      step={1}
       value={displayValue}
       aria-label={`Kuantitas ${itemName}`}
       aria-describedby={describedById}
       aria-invalid={isInvalid ? 'true' : 'false'}
       onChange={e => {
-        const raw = e.target.value;
+        const res = sanitizeNumericFieldInput(e.target.value, {
+          kind: 'quantity',
+          previousValue: displayValue,
+        });
+        if (res.warning) {
+          onWarning?.(res.warning);
+          return;
+        }
+        const raw = res.digits;
         if (raw === '') {
           setDraft({ baseQty: qty, text: '' });
           return;
@@ -88,12 +96,15 @@ function CartQtyInput({
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') {
           e.currentTarget.blur();
-        } else if (e.key === 'ArrowUp' && typeof maxStock === 'number' && qty >= maxStock) {
+        } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           onChangeQty(itemId, qty + 1);
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (qty > 1) onChangeQty(itemId, qty - 1);
         }
       }}
-      className="w-10 text-center font-mono font-bold text-xs bg-transparent text-on-surface focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+      className="w-10 text-center font-mono font-bold text-xs bg-transparent text-on-surface focus:outline-none"
     />
   );
 }
@@ -134,6 +145,7 @@ export default function CartTable({
   ) => void;
   isOffline?: boolean;
 }) {
+  const { showToast } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
   const scanContainerRef = useRef<HTMLDivElement>(null);
   const customComboContainerRef = useRef<HTMLDivElement>(null);
@@ -173,6 +185,7 @@ export default function CartTable({
   const [catalogStockStr, setCatalogStockStr] = useState('10');
   const [catalogCostWarning, setCatalogCostWarning] = useState<string | null>(null);
   const [catalogStockWarning, setCatalogStockWarning] = useState<string | null>(null);
+  const [catalogExpiryDate, setCatalogExpiryDate] = useState('');
   const [catalogDraftTiers, setCatalogDraftTiers] = useState<DraftWholesaleTier[]>([]);
   const [catalogTierHasWarnings, setCatalogTierHasWarnings] = useState(false);
 
@@ -199,6 +212,7 @@ export default function CartTable({
     setCatalogStockStr('10');
     setCatalogCostWarning(null);
     setCatalogStockWarning(null);
+    setCatalogExpiryDate('');
     setCatalogDraftTiers([]);
     setCatalogTierHasWarnings(false);
   }, []);
@@ -1034,6 +1048,7 @@ export default function CartTable({
                           maxStock={maxStock}
                           describedById={stockHintId}
                           onChangeQty={onChangeQty}
+                          onWarning={msg => showToast(msg, 'warning')}
                         />
                         <button
                           id={`btn-increase-qty-${item.id}`}
@@ -1206,6 +1221,7 @@ export default function CartTable({
                     cost_price: costPrice,
                     stock_qty: stockQty,
                     category: catalogCategory.trim() || 'Umum',
+                    ...(catalogExpiryDate ? { nearest_expiry_date: catalogExpiryDate } : {}),
                     ...(serializedTiers.payload.length > 0
                       ? { pricing_tiers: serializedTiers.payload }
                       : {}),
@@ -1671,6 +1687,19 @@ export default function CartTable({
                         <span>{catalogStockWarning}</span>
                       </p>
                     )}
+                  </div>
+                  <div className="sm:col-span-2 flex flex-col gap-1">
+                    <label htmlFor="custom-catalog-expiry" className="text-[11px] font-semibold text-on-surface-variant">
+                      Tanggal Kedaluwarsa (Opsional)
+                    </label>
+                    <input
+                      id="custom-catalog-expiry"
+                      type="date"
+                      value={catalogExpiryDate}
+                      onChange={e => setCatalogExpiryDate(e.target.value)}
+                      disabled={submittingCustom}
+                      className="bg-surface-dim border border-outline-variant rounded-lg px-2.5 py-2 text-xs font-mono text-on-surface focus:border-primary outline-none"
+                    />
                   </div>
                   <div className="sm:col-span-2 pt-1">
                     <WholesaleTiersEditor

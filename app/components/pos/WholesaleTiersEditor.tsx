@@ -64,6 +64,12 @@ export function serializeDraftTiers(tiers: readonly DraftWholesaleTier[]): {
     let startsIso: string | null = null;
     let expiresIso: string | null = null;
     if (!t.permanent) {
+      if (!t.starts_at && !t.expires_at) {
+        return {
+          ok: false,
+          error: 'Isi minimal tanggal mulai atau tanggal berakhir untuk skema grosir berjangka waktu, atau pilih Permanen.',
+        };
+      }
       if (t.starts_at) startsIso = new Date(`${t.starts_at}T00:00:00+07:00`).toISOString();
       if (t.expires_at) expiresIso = new Date(`${t.expires_at}T23:59:59+07:00`).toISOString();
       if (startsIso && expiresIso && new Date(expiresIso).getTime() < new Date(startsIso).getTime()) {
@@ -121,7 +127,13 @@ export default function WholesaleTiersEditor({
     setRowWarnings(prev => {
       const next: Record<string, string> = {};
       Object.entries(prev).forEach(([k, v]) => {
-        if (!k.startsWith(`${idx}-`)) next[k] = v;
+        const dashIdx = k.indexOf('-');
+        if (dashIdx <= 0) return;
+        const rowIndex = Number(k.slice(0, dashIdx));
+        const suffix = k.slice(dashIdx + 1);
+        if (!Number.isInteger(rowIndex) || rowIndex === idx) return;
+        const targetIndex = rowIndex > idx ? rowIndex - 1 : rowIndex;
+        next[`${targetIndex}-${suffix}`] = v;
       });
       onWarningsChange?.(Object.keys(next).length > 0);
       return next;

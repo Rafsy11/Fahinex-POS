@@ -120,7 +120,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       await beginTransaction(client, tenantCtx);
       inTx = true;
       const before = await client.query(
-        'SELECT stock_qty, sell_price, is_consignment, consignment_cost_share FROM warung.products WHERE id=$1 FOR UPDATE',
+        `SELECT stock_qty, sell_price, is_consignment, consignment_cost_share,
+                TO_CHAR(nearest_expiry_date, 'YYYY-MM-DD') AS nearest_expiry_date
+         FROM warung.products WHERE id=$1 FOR UPDATE`,
         [id]
       );
       if (before.rows.length === 0) {
@@ -199,7 +201,36 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           qty: prevStock - nextStock,
         });
       } else if (validated.data.nearest_expiry_date !== undefined) {
-        await syncProductNearestExpiry(client, id);
+        const prevExpiry: string | null = before.rows[0].nearest_expiry_date ?? null;
+        const nextExpiry: string | null = validated.data.nearest_expiry_date;
+        if (nextExpiry !== prevExpiry) {
+          const activeBatches = await client.query<{ id: string }>(
+            `SELECT id FROM warung.product_batches
+             WHERE product_id = $1 AND qty_remaining > 0
+             ORDER BY expiry_date ASC NULLS LAST, received_at ASC, id ASC
+             FOR UPDATE`,
+            [id]
+          );
+          if (activeBatches.rows.length === 1) {
+            await client.query(
+              `UPDATE warung.product_batches
+               SET expiry_date = $2::date, updated_at = now()
+               WHERE id = $1`,
+              [activeBatches.rows[0].id, nextExpiry]
+            );
+          } else if (activeBatches.rows.length === 0 && nextStock > 0 && nextExpiry !== null) {
+            await createOrIncrementBatch(client, {
+              productId: id,
+              qty: nextStock,
+              expiryDate: nextExpiry,
+              costPrice: Number(rows[0].cost_price) || 0,
+              note: 'Tanggal kedaluwarsa diatur via editor produk',
+              userId: userId || null,
+            });
+          }
+        }
+        const syncedNearest = await syncProductNearestExpiry(client, id);
+        rows[0].nearest_expiry_date = syncedNearest;
       }
       if (validatedTiers && validatedTiers.ok) {
         await replaceProductPricingTiers(client, id, validatedTiers.tiers);

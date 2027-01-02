@@ -96,6 +96,15 @@ const EXPIRING_SOON_DAYS = 7;
 const MS_PER_DAY = 86_400_000;
 const VALIDITY_PRESET_DAYS = [3, 7, 14, 30] as const;
 
+function notifyIfOutletReassigned(...responses: Response[]): void {
+  if (
+    typeof window !== 'undefined' &&
+    responses.some(res => res.headers.get('X-Outlet-Reassigned') === '1')
+  ) {
+    window.dispatchEvent(new CustomEvent('fahinex-outlet-reassigned'));
+  }
+}
+
 function startOfDayIso(dateStr: string): string | null {
   if (!dateStr) return null;
   return new Date(`${dateStr}T00:00:00+07:00`).toISOString();
@@ -309,6 +318,7 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
         fetch('/api/discounts', { cache: 'no-store' }),
         fetch('/api/discounts/proposals', { cache: 'no-store' }),
       ]);
+      notifyIfOutletReassigned(prodRes, expRes, discRes, propRes);
       if (prodRes.status === 401 || expRes.status === 401 || discRes.status === 401 || propRes.status === 401) {
         if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
           window.location.href = '/login?reason=session_expired';
@@ -412,7 +422,7 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
   const handleOpenRestock = useCallback((prod: WarehouseProduct) => {
     setRestockTarget(prod);
     setRestockQty('');
-    setRestockExpiry(prod.nearest_expiry_date ? prod.nearest_expiry_date.slice(0, 10) : '');
+    setRestockExpiry('');
     setRestockNote('');
     setRestockProof(null);
     setRestockError('');
@@ -512,6 +522,7 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
           proofImageData: restockProof.dataUrl,
         }),
       });
+      notifyIfOutletReassigned(res);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setRestockError(extractHttpResponseError(res, data, 'Gagal mencatat stok masuk.').message);
@@ -564,6 +575,7 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
           proofImageData: npProof.dataUrl,
         }),
       });
+      notifyIfOutletReassigned(res);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setNpError(extractHttpResponseError(res, data, 'Gagal menyimpan barang baru.').message);
@@ -642,6 +654,7 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
           reason: propReason.trim(),
         }),
       });
+      notifyIfOutletReassigned(res);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPropError(extractHttpResponseError(res, data, 'Gagal mengirim pengajuan diskon.').message);
@@ -1278,6 +1291,15 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
               onChange={e => setRestockExpiry(e.target.value)}
               className="bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none"
             />
+            {restockTarget?.nearest_expiry_date && (
+              <p className="text-[0.6875rem] text-on-surface-variant">
+                Kedaluwarsa batch aktif saat ini:{' '}
+                <span className="font-mono font-medium">
+                  {restockTarget.nearest_expiry_date.slice(0, 10)}
+                </span>
+                . Kosongkan jika tidak dicatat, atau isi tanggal kedaluwarsa batch baru.
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="wh-restock-note" className="text-xs font-semibold text-on-surface">
@@ -1553,7 +1575,11 @@ export default function WarehouseStockView({ outletId, outletName, scannedBarcod
                 required
                 value={propValue}
                 onChange={e => {
-                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'currency', previousValue: propValue });
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: propValueType === 'percentage' ? 'quantity' : 'currency',
+                    allowDecimal: propValueType === 'percentage',
+                    previousValue: propValue,
+                  });
                   setPropValue(res.digits);
                   setPropError(res.warning ?? '');
                 }}

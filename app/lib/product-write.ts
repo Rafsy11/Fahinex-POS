@@ -31,7 +31,7 @@ export const productFields = z.object({
   barcode: z.string().trim().min(1).max(64), name: z.string().trim().min(1).max(200),
   category: z.string().trim().max(50).nullable().optional(), unit: z.string().max(20).nullable().optional(),
   cost_price: z.number().finite().min(0).max(1e9), sell_price: z.number().finite().min(0).max(1e9),
-  stock_qty: z.number().finite().min(0).max(1e6), reorder_threshold: z.number().finite().min(0).max(1e6).nullable().optional(),
+  stock_qty: z.number().finite().min(0).max(1e6), reorder_threshold: z.number().finite().int().min(0).max(1e6).nullable().optional(),
   is_consignment: z.boolean().nullable().optional(), consignment_supplier_name: z.string().max(100).nullable().optional(),
   consignment_cost_share: z.number().finite().min(0).max(1e9).nullable().optional(),
   nearest_expiry_date: z.string().nullable().optional().transform(val => {

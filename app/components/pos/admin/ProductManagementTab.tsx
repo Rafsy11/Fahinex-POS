@@ -50,6 +50,42 @@ function diffCalendarDays(targetIso: string, baseIso: string): number {
   return Math.round((targetUtc - baseUtc) / MS_PER_DAY);
 }
 
+function getTierValidityMeta(
+  tier: { starts_at?: string | null; expires_at?: string | null },
+  nowMs: number
+): { label: string | null; isExpired: boolean; isUpcoming: boolean } {
+  const startsMs = tier.starts_at ? new Date(tier.starts_at).getTime() : null;
+  const expiresMs = tier.expires_at ? new Date(tier.expires_at).getTime() : null;
+  if (expiresMs !== null && Number.isFinite(expiresMs) && expiresMs < nowMs) {
+    return { label: 'Kedaluwarsa', isExpired: true, isUpcoming: false };
+  }
+  if (startsMs !== null && Number.isFinite(startsMs) && startsMs > nowMs) {
+    const startShort = new Date(startsMs).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      timeZone: 'Asia/Jakarta',
+    });
+    return { label: `Mulai ${startShort}`, isExpired: false, isUpcoming: true };
+  }
+  if (expiresMs !== null && Number.isFinite(expiresMs)) {
+    const expShort = new Date(expiresMs).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      timeZone: 'Asia/Jakarta',
+    });
+    return { label: `s/d ${expShort}`, isExpired: false, isUpcoming: false };
+  }
+  if (startsMs !== null && Number.isFinite(startsMs)) {
+    const startShort = new Date(startsMs).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      timeZone: 'Asia/Jakarta',
+    });
+    return { label: `≥ ${startShort}`, isExpired: false, isUpcoming: false };
+  }
+  return { label: null, isExpired: false, isUpcoming: false };
+}
+
 const CameraScannerModal = dynamic(() => import('../CameraScannerModal'), { ssr: false });
 import {
   parseProductsCsv,
@@ -290,6 +326,8 @@ export default function ProductManagementTab({
   const [restockTarget, setRestockTarget] = useState<Product | null>(null);
   const [restockQtyStr, setRestockQtyStr] = useState('');
   const [restockQtyWarning, setRestockQtyWarning] = useState<string | null>(null);
+  const [restockExpiry, setRestockExpiry] = useState('');
+  const [restockBatchCode, setRestockBatchCode] = useState('');
   const [restockNote, setRestockNote] = useState('');
   const [restockError, setRestockError] = useState('');
   const [restockSubmitting, setRestockSubmitting] = useState(false);
@@ -738,6 +776,8 @@ export default function ProductManagementTab({
     setRestockTarget(prod);
     setRestockQtyStr('');
     setRestockQtyWarning(null);
+    setRestockExpiry('');
+    setRestockBatchCode('');
     setRestockNote('');
     setRestockError('');
   };
@@ -763,6 +803,8 @@ export default function ProductManagementTab({
           qtyChange: qtyNum,
           movementType: 'restock',
           note: noteValue,
+          nearestExpiryDate: restockExpiry || undefined,
+          batchCode: restockBatchCode.trim() || undefined,
         }),
       });
 
@@ -770,6 +812,8 @@ export default function ProductManagementTab({
         onToast(`Berhasil menambahkan +${qtyNum} ${restockTarget.unit} untuk ${restockTarget.name}.`, 'success');
         setRestockTarget(null);
         setRestockQtyStr('');
+        setRestockExpiry('');
+        setRestockBatchCode('');
         setRestockNote('');
         fetchProducts(searchQuery);
       } else {
@@ -1318,14 +1362,24 @@ export default function ProductManagementTab({
                               Exp: {expiryIso}
                             </span>
                           )}
-                          {prod.pricing_tiers && prod.pricing_tiers.slice(0, 2).map(t => (
-                            <span
-                              key={t.id}
-                              className="text-[0.625rem] bg-success-container text-on-success-container border border-success/25 px-1.5 py-0.5 rounded font-mono tabular-nums"
-                            >
-                              ≥{Number(t.min_qty)}: Rp {Number(t.tier_price).toLocaleString('id-ID')}
-                            </span>
-                          ))}
+                          {prod.pricing_tiers && prod.pricing_tiers.slice(0, 2).map(t => {
+                            const validity = getTierValidityMeta(t, nowDate.getTime());
+                            return (
+                              <span
+                                key={t.id}
+                                className={`text-[0.625rem] px-1.5 py-0.5 rounded font-mono tabular-nums border ${
+                                  validity.isExpired
+                                    ? 'bg-error-container text-on-error-container border-error/25'
+                                    : validity.isUpcoming
+                                      ? 'bg-warning-container text-on-warning-container border-warning/25'
+                                      : 'bg-success-container text-on-success-container border-success/25'
+                                }`}
+                              >
+                                ≥{Number(t.min_qty)}: Rp {Number(t.tier_price).toLocaleString('id-ID')}
+                                {validity.label ? ` · ${validity.label}` : ''}
+                              </span>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -1538,15 +1592,25 @@ export default function ProductManagementTab({
                         })()}
                         {prod.pricing_tiers && prod.pricing_tiers.length > 0 && (
                           <div className="flex flex-col items-end gap-0.5 mt-1">
-                            {prod.pricing_tiers.slice(0, 2).map((t) => (
-                              <span
-                                key={t.id}
-                                className="inline-flex items-center text-[0.625rem] xl:text-[0.6875rem] bg-success-container text-on-success-container border border-success/25 px-1.5 py-0.5 rounded leading-tight whitespace-nowrap"
-                                title={`${t.name}: Rp ${Number(t.tier_price).toLocaleString('id-ID')} (Min Qty: ${Number(t.min_qty)})`}
-                              >
-                                ≥{Number(t.min_qty)}: Rp {Number(t.tier_price).toLocaleString('id-ID')}
-                              </span>
-                            ))}
+                            {prod.pricing_tiers.slice(0, 2).map((t) => {
+                              const validity = getTierValidityMeta(t, nowDate.getTime());
+                              return (
+                                <span
+                                  key={t.id}
+                                  className={`inline-flex items-center text-[0.625rem] xl:text-[0.6875rem] px-1.5 py-0.5 rounded leading-tight whitespace-nowrap border ${
+                                    validity.isExpired
+                                      ? 'bg-error-container text-on-error-container border-error/25'
+                                      : validity.isUpcoming
+                                        ? 'bg-warning-container text-on-warning-container border-warning/25'
+                                        : 'bg-success-container text-on-success-container border-success/25'
+                                  }`}
+                                  title={`${t.name}: Rp ${Number(t.tier_price).toLocaleString('id-ID')} (Min Qty: ${Number(t.min_qty)})${validity.label ? ` · ${validity.label}` : ''}`}
+                                >
+                                  ≥{Number(t.min_qty)}: Rp {Number(t.tier_price).toLocaleString('id-ID')}
+                                  {validity.label ? ` · ${validity.label}` : ''}
+                                </span>
+                              );
+                            })}
                             {prod.pricing_tiers.length > 2 && (
                               <button
                                 type="button"
@@ -2371,7 +2435,10 @@ export default function ProductManagementTab({
                 required
                 value={restockQtyStr}
                 onChange={e => {
-                  const res = sanitizeNumericFieldInput(e.target.value, { kind: 'quantity' });
+                  const res = sanitizeNumericFieldInput(e.target.value, {
+                    kind: 'quantity',
+                    previousValue: restockQtyStr,
+                  });
                   setRestockQtyStr(res.digits);
                   setRestockQtyWarning(res.warning);
                   setRestockError('');
@@ -2388,6 +2455,37 @@ export default function ProductManagementTab({
                   <span>{restockQtyWarning}</span>
                 </p>
               )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="quick-restock-expiry" className="text-xs font-semibold text-on-surface">
+                  Tanggal Kedaluwarsa Batch (Opsional)
+                </label>
+                <input
+                  id="quick-restock-expiry"
+                  type="date"
+                  value={restockExpiry}
+                  onChange={e => setRestockExpiry(e.target.value)}
+                  disabled={restockSubmitting}
+                  className="w-full min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="quick-restock-batch-code" className="text-xs font-semibold text-on-surface">
+                  Kode Batch (Opsional)
+                </label>
+                <input
+                  id="quick-restock-batch-code"
+                  type="text"
+                  maxLength={64}
+                  value={restockBatchCode}
+                  onChange={e => setRestockBatchCode(e.target.value)}
+                  placeholder="Otomatis"
+                  disabled={restockSubmitting}
+                  className="w-full min-h-[44px] bg-surface-dim border border-outline-variant rounded-lg px-3 py-2 text-sm font-mono text-on-surface focus:border-primary outline-none placeholder:text-on-surface-variant/70"
+                />
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5">
