@@ -15,10 +15,7 @@ import { buildPrintableReceiptHtml } from '../lib/print/receipt';
 import { generateEscPosCommands } from '../lib/print/bluetooth';
 import { validateConsignmentPricing } from '../lib/product-write';
 import { sanitizePosMode } from '../lib/pos/mode';
-import {
-  resolveLoginSessionDurationSec,
-  SESSION_DURATION_REMEMBER_SEC,
-} from '../lib/auth/session-token';
+import { resolveLoginSessionDurationSec } from '../lib/auth/session-token';
 import { sanitizeStoreSettingsPatch } from '../lib/store-settings-types';
 import {
   formatSessionInquiryReply,
@@ -105,14 +102,14 @@ test('compact transaction code, thermal 58mm single-line receipt, consignment gu
   assert.equal(sanitizePosMode('warung', 'warehouse', false), 'warehouse');
   assert.equal(sanitizePosMode(null, 'owner', true), 'admin');
 
-  // 4. Login session duration policy bounds & rememberMe enforcement
+  // 4. Login session duration policy bounds & rememberMe permanently ignored
   assert.equal(
     resolveLoginSessionDurationSec({ sessionDurationHours: 8, rememberMeEnabled: false, rememberMe: true }),
     8 * 3600
   );
   assert.equal(
     resolveLoginSessionDurationSec({ sessionDurationHours: 8, rememberMeEnabled: true, rememberMe: true }),
-    SESSION_DURATION_REMEMBER_SEC
+    8 * 3600
   );
   assert.equal(
     resolveLoginSessionDurationSec({ sessionDurationHours: 999, rememberMeEnabled: false, rememberMe: false }),

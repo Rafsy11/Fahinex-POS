@@ -94,7 +94,8 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
     const defaultTtl = Number(sessions.rows[0].ttl_sec);
     assert.ok(defaultTtl > 80_000 && defaultTtl <= 86_500, `Expected ~24h session TTL, got ${defaultTtl}`);
 
-    // 1b. rememberMe: true extends session expiry and cookie Max-Age to 30 days
+    // 1b. Legacy rememberMe: true is accepted without 400 (Desktop v0.1.3 compatibility)
+    //     but ignored so session expiry and cookie Max-Age stay bounded to ~24h (never 30d).
     const rememberRes = await loginRoute(
       new Request('http://127.0.0.1:3000/api/auth/login', {
         method: 'POST',
@@ -104,13 +105,14 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
     );
     assert.equal(rememberRes.status, 200);
     const setCookie = rememberRes.headers.get('set-cookie') || '';
-    assert.match(setCookie, /Max-Age=2592000/i);
+    assert.match(setCookie, /Max-Age=86400/i);
+    assert.doesNotMatch(setCookie, /Max-Age=2592000/i);
     const rememberedSessions = await client.query(
       'SELECT EXTRACT(EPOCH FROM (expires_at - NOW()))::int AS ttl_sec FROM core.sessions WHERE user_id = $1 ORDER BY expires_at DESC LIMIT 1',
       [okBody.user.id]
     );
     const rememberTtl = Number(rememberedSessions.rows[0].ttl_sec);
-    assert.ok(rememberTtl > 2_500_000, `Expected ~30d session TTL, got ${rememberTtl}`);
+    assert.ok(rememberTtl > 80_000 && rememberTtl <= 86_500, `Expected ~24h session TTL even with legacy rememberMe:true, got ${rememberTtl}`);
 
     // 2. Wrong PIN returns 401 invalid_credentials (Opsi A generic message)
     const badPinRes = await loginRoute(
@@ -203,4 +205,16 @@ test('POST /api/auth/login authenticates dotted usernames case-insensitively and
     db.connect = originalConnect;
     await pg.close();
   }
+});
+
+test('LoginFormView and StoreSettingsTab omit the removed 30-day remember-me option', async () => {
+  const loginSrc = await readFile(path.resolve('components/auth/LoginFormView.tsx'), 'utf8');
+  assert.doesNotMatch(loginSrc, /id="remember-me"/);
+  assert.doesNotMatch(loginSrc, /Ingat selama 30 hari/);
+
+  const settingsSrc = await readFile(
+    path.resolve('components/pos/admin/StoreSettingsTab.tsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(settingsSrc, /id="settings-remember-me-enabled"/);
 });

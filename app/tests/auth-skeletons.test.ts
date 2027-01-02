@@ -46,7 +46,8 @@ test('AuthSkeletons avoids h1/input elements and mirrors signup/login geometry',
   const loginBlock = source.slice(loginStart, forgotStart);
   assert.match(loginBlock, /auth-form-stage--login/);
   assert.match(loginBlock, /h-12/);
-  assert.match(loginBlock, /auth-skeleton-remember/);
+  assert.doesNotMatch(loginBlock, /auth-skeleton-remember/);
+  assert.match(loginBlock, /justify-end/);
   assert.match(loginBlock, /auth-skeleton-link/);
 });
 

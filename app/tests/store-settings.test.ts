@@ -292,8 +292,8 @@ test('store-settings API and retail cash-status endpoint behave cleanly on fresh
     assert.deepEqual(pubBody, {
       store_name: 'Toko Sejahtera',
       store_subtitle: 'Sembako & Harian',
-      remember_me_enabled: true,
     });
+    assert.equal('remember_me_enabled' in pubBody, false);
     assert.equal('session_duration_hours' in pubBody, false);
     assert.equal('qris_nmid' in pubBody, false);
 
