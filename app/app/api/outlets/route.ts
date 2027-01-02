@@ -40,7 +40,12 @@ export async function GET(req: NextRequest) {
     userRole === 'owner' && req.nextUrl.searchParams.get('include_inactive') === 'true';
 
   try {
-    const items = await withTenantRead(tenantContext, async client => {
+    // Owners need cross-branch product/sales counts within their own tenant while keeping tenant RLS enforced
+    const readScope =
+      userRole === 'owner'
+        ? { tenantId: tenantContext.tenantId, outletId: '' }
+        : tenantContext;
+    const items = await withTenantRead(readScope, async client => {
       if (userRole === 'owner') {
         const res = await client.query(
           `SELECT ${OUTLET_SELECT_FIELDS}
