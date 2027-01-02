@@ -56,6 +56,7 @@ export default function CashSessionModal({
   const [expectedCashPreview, setExpectedCashPreview] = useState<number | null>(null);
   const [pendingClose, setPendingClose] = useState<{ actualCash: number; notes: string } | null>(null);
   const [confirmOpenLogout, setConfirmOpenLogout] = useState(false);
+  const [confirmClosedLogout, setConfirmClosedLogout] = useState(false);
 
   useEffect(() => {
     if (mode !== 'close') return;
@@ -206,11 +207,17 @@ export default function CashSessionModal({
                 type="button"
                 autoFocus={logoutIntent}
                 disabled={loggingOut}
-                onClick={onLogout}
+                onClick={() => {
+                  if (logoutIntent) {
+                    onLogout();
+                  } else {
+                    setConfirmClosedLogout(true);
+                  }
+                }}
                 className={`font-semibold text-xs sm:text-sm rounded-lg px-4 py-2.5 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
                   logoutIntent
                     ? 'bg-primary hover:bg-primary-hover text-on-primary'
-                    : 'bg-surface-container-highest border border-outline-variant text-on-surface hover:bg-surface-container-high'
+                    : 'bg-transparent border border-outline-variant text-on-surface-variant hover:bg-error-container hover:text-on-error-container'
                 }`}
               >
                 {loggingOut ? (
@@ -218,7 +225,7 @@ export default function CashSessionModal({
                 ) : (
                   <LogOut size={15} aria-hidden="true" />
                 )}
-                <span>Selesai &amp; Keluar Akun</span>
+                <span>Keluar Akun</span>
               </button>
             )}
           </div>
@@ -544,6 +551,21 @@ export default function CashSessionModal({
         onLogout?.();
       }}
       onCancel={() => setConfirmOpenLogout(false)}
+    />
+
+    <ConfirmDialog
+      id="cash-session-closed-logout-confirm-dialog"
+      open={confirmClosedLogout}
+      title="Keluar dari Akun?"
+      description="Shift kasir sudah ditutup. Sesi akun Anda akan diakhiri dan Anda akan diarahkan ke halaman masuk."
+      confirmLabel="Ya, Keluar"
+      tone="danger"
+      busy={loggingOut}
+      onConfirm={() => {
+        setConfirmClosedLogout(false);
+        onLogout?.();
+      }}
+      onCancel={() => setConfirmClosedLogout(false)}
     />
     </>
   );
