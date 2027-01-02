@@ -28,6 +28,19 @@ export default function ProductConversionTab({
   const [saving, setSaving] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [deletingMap, setDeletingMap] = useState(false);
+  const [pendingConversion, setPendingConversion] = useState<{
+    kind: 'manual' | 'quick';
+    sourceProductId: string;
+    destProductId: string;
+    sourceName: string;
+    sourceUnit: string;
+    destName: string;
+    destUnit: string;
+    sourceQty: number;
+    ratio: number;
+    note?: string;
+    mapId?: string;
+  } | null>(null);
 
   // Manual Conversion states
   const [selectedSourceProduct, setSelectedSourceProduct] = useState<Product | null>(null);
@@ -94,6 +107,57 @@ export default function ProductConversionTab({
     }
   }, [selectedSourceProduct, conversionMaps]);
 
+  const executeConfirmedConversion = async () => {
+    if (!pendingConversion) return;
+    const conv = pendingConversion;
+    setSaving(true);
+    if (conv.kind === 'manual') setConvertError('');
+
+    try {
+      const res = await fetch('/api/products/convert-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceProductId: conv.sourceProductId,
+          destProductId: conv.destProductId,
+          sourceQty: conv.sourceQty,
+          ratio: conv.ratio,
+          note: conv.note,
+        }),
+      });
+
+      if (res.ok) {
+        onToast(
+          `Berhasil mengonversi ${conv.sourceQty} ${conv.sourceName} menjadi ${conv.sourceQty * conv.ratio} ${conv.destName}.`,
+          'success'
+        );
+        if (conv.kind === 'manual') {
+          setSelectedSourceProduct(null);
+          setSelectedDestProduct(null);
+          setConvertSourceQty('1');
+          setConvertRatio('');
+          setConvertNote('');
+        } else if (conv.mapId) {
+          setQuickConvertQtys(prev => ({ ...prev, [conv.mapId!]: '1' }));
+        }
+        void fetchProducts();
+        void fetchConversionMaps();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        const msg = extractHttpResponseError(res, err, 'Gagal memproses konversi.').message;
+        if (conv.kind === 'manual') setConvertError(msg);
+        else onToast(msg, 'error');
+      }
+    } catch {
+      const msg = 'Koneksi ke server terputus. Periksa jaringan Anda.';
+      if (conv.kind === 'manual') setConvertError(msg);
+      else onToast(msg, 'error');
+    } finally {
+      setSaving(false);
+      setPendingConversion(null);
+    }
+  };
+
   const handleSubmitConversion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSourceProduct || !selectedDestProduct) {
@@ -115,43 +179,19 @@ export default function ProductConversionTab({
       return;
     }
 
-    setSaving(true);
     setConvertError('');
-
-    try {
-      const res = await fetch('/api/products/convert-stock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sourceProductId: selectedSourceProduct.id,
-          destProductId: selectedDestProduct.id,
-          sourceQty: sourceQtyNum,
-          ratio: ratioNum,
-          note: convertNote.trim() || undefined,
-        }),
-      });
-
-      if (res.ok) {
-        onToast(
-          `Berhasil mengonversi ${sourceQtyNum} ${selectedSourceProduct.name} menjadi ${sourceQtyNum * ratioNum} ${selectedDestProduct.name}.`,
-          'success'
-        );
-        setSelectedSourceProduct(null);
-        setSelectedDestProduct(null);
-        setConvertSourceQty('1');
-        setConvertRatio('');
-        setConvertNote('');
-        void fetchProducts();
-        void fetchConversionMaps();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setConvertError(extractHttpResponseError(res, err, 'Gagal memproses konversi.').message);
-      }
-    } catch {
-      setConvertError('Koneksi ke server terputus. Periksa jaringan Anda.');
-    } finally {
-      setSaving(false);
-    }
+    setPendingConversion({
+      kind: 'manual',
+      sourceProductId: selectedSourceProduct.id,
+      destProductId: selectedDestProduct.id,
+      sourceName: selectedSourceProduct.name,
+      sourceUnit: selectedSourceProduct.unit,
+      destName: selectedDestProduct.name,
+      destUnit: selectedDestProduct.unit,
+      sourceQty: sourceQtyNum,
+      ratio: ratioNum,
+      note: convertNote.trim() || undefined,
+    });
   };
 
   const handleSubmitConversionMap = async (e: React.FormEvent) => {
@@ -198,7 +238,7 @@ export default function ProductConversionTab({
     }
   };
 
-  const handleQuickConvert = async (map: ConversionMap) => {
+  const handleQuickConvert = (map: ConversionMap) => {
     const qtyStr = quickConvertQtys[map.id] || '1';
     const sourceQtyNum = Number(qtyStr);
     const ratioNum = Number(map.conversion_ratio);
@@ -212,37 +252,19 @@ export default function ProductConversionTab({
       return;
     }
 
-    setSaving(true);
-    try {
-      const res = await fetch('/api/products/convert-stock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sourceProductId: map.source_product_id,
-          destProductId: map.dest_product_id,
-          sourceQty: sourceQtyNum,
-          ratio: ratioNum,
-          note: 'Konversi cepat dari tabel peta',
-        }),
-      });
-
-      if (res.ok) {
-        onToast(
-          `Berhasil mengonversi ${sourceQtyNum} ${map.source_name} menjadi ${sourceQtyNum * ratioNum} ${map.dest_name}.`,
-          'success'
-        );
-        setQuickConvertQtys(prev => ({ ...prev, [map.id]: '1' }));
-        void fetchProducts();
-        void fetchConversionMaps();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        onToast(extractHttpResponseError(res, err, 'Gagal memproses konversi.').message, 'error');
-      }
-    } catch {
-      onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    setPendingConversion({
+      kind: 'quick',
+      sourceProductId: map.source_product_id,
+      destProductId: map.dest_product_id,
+      sourceName: map.source_name,
+      sourceUnit: map.source_unit,
+      destName: map.dest_name,
+      destUnit: map.dest_unit,
+      sourceQty: sourceQtyNum,
+      ratio: ratioNum,
+      note: 'Konversi cepat dari tabel peta',
+      mapId: map.id,
+    });
   };
 
   const confirmDeleteConversionMap = async () => {
@@ -580,6 +602,38 @@ export default function ProductConversionTab({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        id="conversion-execute-confirm-dialog"
+        open={Boolean(pendingConversion)}
+        title="Konfirmasi Konversi Stok"
+        description="Pastikan jumlah dan rasio sudah benar sebelum memindahkan stok antar produk."
+        details={
+          pendingConversion && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface">
+              <div>
+                Sumber: <strong>{pendingConversion.sourceName}</strong>{' '}
+                <span className="font-mono text-error font-semibold tabular-nums">
+                  (-{pendingConversion.sourceQty} {pendingConversion.sourceUnit})
+                </span>
+              </div>
+              <div>
+                Tujuan: <strong>{pendingConversion.destName}</strong>{' '}
+                <span className="font-mono text-success font-semibold tabular-nums">
+                  (+{pendingConversion.sourceQty * pendingConversion.ratio} {pendingConversion.destUnit})
+                </span>
+              </div>
+              <div className="text-on-surface-variant">
+                Rasio: 1 : {pendingConversion.ratio}
+              </div>
+            </div>
+          )
+        }
+        confirmLabel="Ya, Konversi"
+        busy={saving}
+        onConfirm={executeConfirmedConversion}
+        onCancel={() => setPendingConversion(null)}
+      />
 
       <ConfirmDialog
         id="conversion-confirm-dialog"

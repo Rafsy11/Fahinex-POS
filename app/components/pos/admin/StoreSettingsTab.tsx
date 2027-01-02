@@ -51,6 +51,7 @@ import { extractHttpResponseError } from '@/lib/api/client';
 import type { TenantSubscriptionSummary, SubscriptionState } from '@/lib/saas/plans';
 import type { OutletSummary } from '@/types/api';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import SupportContactModal from '@/components/pos/SupportContactModal';
 import { clearProductCache } from '@/lib/cache/product-cache';
 import {
@@ -308,6 +309,12 @@ export default function StoreSettingsTab({
   const [loyaltySaved, setLoyaltySaved] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyProgramConfig>(DEFAULT_LOYALTY_PROGRAM);
   const [loyaltyLoaded, setLoyaltyLoaded] = useState(false);
+  const [pendingToggleOutlet, setPendingToggleOutlet] = useState<OutletSummary | null>(null);
+  const [pendingDefaultOutlet, setPendingDefaultOutlet] = useState<OutletSummary | null>(null);
+  const [pendingSwitchOutlet, setPendingSwitchOutlet] = useState<OutletSummary | null>(null);
+  const [confirmKioskEnable, setConfirmKioskEnable] = useState(false);
+  const [confirmInstallUpdate, setConfirmInstallUpdate] = useState(false);
+  const [pendingCriticalSave, setPendingCriticalSave] = useState<string[] | null>(null);
 
   const [devicePrefs, setDevicePrefs] = useState<DevicePrintPreferences>(DEFAULT_DEVICE_PREFERENCES);
   const [bluetoothSupported, setBluetoothSupported] = useState(true);
@@ -1062,16 +1069,68 @@ export default function StoreSettingsTab({
       }
     }
 
+    const parsedTaxRate = Number(taxRatePct.replace(',', '.'));
+    if (
+      taxEnabled &&
+      (!Number.isFinite(parsedTaxRate) || parsedTaxRate < MIN_TAX_RATE_PCT || parsedTaxRate > MAX_TAX_RATE_PCT)
+    ) {
+      setFormError(`Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`);
+      return;
+    }
+
+    const criticalChanges: string[] = [];
+    if (tenantName.trim() !== settings.tenant_name) criticalChanges.push('Nama Usaha / Toko');
+    if (taxEnabled !== settings.tax_enabled) criticalChanges.push('Status Pajak');
+    if (Number.isFinite(parsedTaxRate) && parsedTaxRate !== Number(settings.tax_rate_pct)) {
+      criticalChanges.push(`Tarif Pajak (${settings.tax_rate_pct}% → ${parsedTaxRate}%)`);
+    }
+    if (taxInclusive !== (settings.tax_inclusive !== false)) {
+      criticalChanges.push('Mode Harga Pajak (Inklusif / Eksklusif)');
+    }
+    if (splitPaymentEnabled !== settings.split_payment_enabled) {
+      criticalChanges.push('Pembayaran Split');
+    }
+    if (transferPaymentEnabled !== settings.transfer_payment_enabled) {
+      criticalChanges.push('Pembayaran Transfer');
+    }
+    if (idleLockMinutes !== (settings.idle_lock_minutes ?? 0)) {
+      criticalChanges.push(`Auto-Lock Layar Kasir (${idleLockMinutes} menit)`);
+    }
+    if ((shiftClosingTime.trim() || null) !== (settings.shift_closing_time ?? null)) {
+      criticalChanges.push('Jadwal Jam Tutup Shift');
+    }
+    if (
+      parsedEarlyClose !==
+      (settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
+    ) {
+      criticalChanges.push('Toleransi Tutup Shift Awal');
+    }
+    if (parsedMinShiftDuration !== (settings.shift_min_duration_minutes ?? 0)) {
+      criticalChanges.push('Durasi Minimal Shift');
+    }
+    if (loyaltyLoaded && loyaltyDraft.enabled !== loyaltySaved.enabled) {
+      criticalChanges.push('Status Program Loyalty / Stempel');
+    }
+
+    if (criticalChanges.length > 0) {
+      setPendingCriticalSave(criticalChanges);
+      return;
+    }
+
+    await executeSaveSettings();
+  };
+
+  const executeSaveSettings = async () => {
+    const parsedEarlyClose = shiftEarlyCloseThresholdMinutes.trim() === ''
+      ? 0
+      : Number(shiftEarlyCloseThresholdMinutes);
+    const parsedMinShiftDuration = shiftMinDurationMinutes.trim() === ''
+      ? 0
+      : Number(shiftMinDurationMinutes);
+    const parsedTaxRate = Number(taxRatePct.replace(',', '.'));
+
     setSaving(true);
     try {
-      const parsedTaxRate = Number(taxRatePct.replace(',', '.'));
-      if (
-        taxEnabled &&
-        (!Number.isFinite(parsedTaxRate) || parsedTaxRate < MIN_TAX_RATE_PCT || parsedTaxRate > MAX_TAX_RATE_PCT)
-      ) {
-        setFormError(`Tarif pajak harus antara ${MIN_TAX_RATE_PCT}% hingga ${MAX_TAX_RATE_PCT}%.`);
-        return;
-      }
 
       const result = await updateSettings({
         tenant_name: tenantName.trim(),
@@ -1141,6 +1200,7 @@ export default function StoreSettingsTab({
       onToast(msg, 'error');
     } finally {
       setSaving(false);
+      setPendingCriticalSave(null);
     }
   };
 
@@ -2718,7 +2778,14 @@ export default function StoreSettingsTab({
                           id="btn-toggle-kiosk-live"
                           type="button"
                           disabled={togglingKiosk}
-                          onClick={() => void handleToggleKioskLive()}
+                          onClick={() => {
+                            const nextEnabled = !(kioskState?.kiosk_mode ?? Boolean(desktopConfig.kiosk_mode));
+                            if (nextEnabled) {
+                              setConfirmKioskEnable(true);
+                              return;
+                            }
+                            void handleToggleKioskLive();
+                          }}
                           className="min-h-[36px] px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-xs font-semibold text-on-surface inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
                         >
                           {togglingKiosk ? (
@@ -2834,7 +2901,7 @@ export default function StoreSettingsTab({
                               id="btn-install-app-update"
                               type="button"
                               disabled={installingUpdate}
-                              onClick={() => void handleInstallAppUpdate()}
+                              onClick={() => setConfirmInstallUpdate(true)}
                               className="min-h-[36px] px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
                             >
                               {installingUpdate ? (
@@ -2996,7 +3063,7 @@ export default function StoreSettingsTab({
                         {!isCurrent && branch.is_active && onSwitchOutlet && (
                           <button
                             type="button"
-                            onClick={() => onSwitchOutlet(branch.id)}
+                            onClick={() => setPendingSwitchOutlet(branch)}
                             className="min-h-[36px] px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant text-xs font-semibold text-on-surface cursor-pointer transition-colors"
                           >
                             Pindah
@@ -3006,7 +3073,7 @@ export default function StoreSettingsTab({
                           <button
                             type="button"
                             disabled={settingDefaultOutletId === branch.id}
-                            onClick={() => void handleSetDefaultOutlet(branch)}
+                            onClick={() => setPendingDefaultOutlet(branch)}
                             className="min-h-[36px] px-3 py-1.5 rounded-lg bg-transparent hover:bg-primary-container/50 border border-outline-variant text-xs font-medium text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors disabled:opacity-50"
                           >
                             {settingDefaultOutletId === branch.id ? 'Menyimpan…' : 'Jadikan Utama'}
@@ -3017,7 +3084,7 @@ export default function StoreSettingsTab({
                             <button
                               type="button"
                               disabled={togglingOutletId === branch.id}
-                              onClick={() => void handleToggleOutletActive(branch)}
+                              onClick={() => setPendingToggleOutlet(branch)}
                               className="min-h-[36px] px-3 py-1.5 rounded-lg bg-transparent hover:bg-surface-container-high border border-outline-variant text-xs font-medium text-on-surface-variant hover:text-on-surface cursor-pointer transition-colors disabled:opacity-50"
                             >
                               {branch.is_active ? 'Nonaktifkan' : 'Aktifkan'}
@@ -3353,6 +3420,120 @@ export default function StoreSettingsTab({
           </form>
         )}
       </ModalDialog>
+
+      <ConfirmDialog
+        id="settings-toggle-outlet-confirm-dialog"
+        open={Boolean(pendingToggleOutlet)}
+        title={pendingToggleOutlet?.is_active ? 'Nonaktifkan Cabang?' : 'Aktifkan Kembali Cabang?'}
+        description={
+          pendingToggleOutlet
+            ? pendingToggleOutlet.is_active
+              ? `Cabang "${pendingToggleOutlet.name}" akan dinonaktifkan sehingga staf cabang tidak dapat beroperasi atau login hingga diaktifkan kembali.`
+              : `Cabang "${pendingToggleOutlet.name}" akan diaktifkan kembali untuk operasional kasir.`
+            : ''
+        }
+        confirmLabel={pendingToggleOutlet?.is_active ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan'}
+        tone={pendingToggleOutlet?.is_active ? 'danger' : 'primary'}
+        busy={Boolean(pendingToggleOutlet && togglingOutletId === pendingToggleOutlet.id)}
+        onConfirm={() => {
+          if (!pendingToggleOutlet) return;
+          const target = pendingToggleOutlet;
+          setPendingToggleOutlet(null);
+          void handleToggleOutletActive(target);
+        }}
+        onCancel={() => setPendingToggleOutlet(null)}
+      />
+
+      <ConfirmDialog
+        id="settings-default-outlet-confirm-dialog"
+        open={Boolean(pendingDefaultOutlet)}
+        title="Jadikan Cabang Utama?"
+        description={
+          pendingDefaultOutlet
+            ? `Tetapkan "${pendingDefaultOutlet.name}" sebagai cabang utama default saat akun pemilik atau sistem login?`
+            : ''
+        }
+        confirmLabel="Ya, Jadikan Utama"
+        busy={Boolean(pendingDefaultOutlet && settingDefaultOutletId === pendingDefaultOutlet.id)}
+        onConfirm={() => {
+          if (!pendingDefaultOutlet) return;
+          const target = pendingDefaultOutlet;
+          setPendingDefaultOutlet(null);
+          void handleSetDefaultOutlet(target);
+        }}
+        onCancel={() => setPendingDefaultOutlet(null)}
+      />
+
+      <ConfirmDialog
+        id="settings-switch-outlet-confirm-dialog"
+        open={Boolean(pendingSwitchOutlet)}
+        title="Pindah Cabang Aktif?"
+        description={
+          pendingSwitchOutlet
+            ? `Pindah ke cabang "${pendingSwitchOutlet.name}"? Keranjang, pilihan diskon/member, dan draft form yang belum tersimpan akan di-reset.`
+            : ''
+        }
+        confirmLabel="Ya, Pindah Cabang"
+        onConfirm={() => {
+          if (!pendingSwitchOutlet) return;
+          const targetId = pendingSwitchOutlet.id;
+          setPendingSwitchOutlet(null);
+          onSwitchOutlet?.(targetId);
+        }}
+        onCancel={() => setPendingSwitchOutlet(null)}
+      />
+
+      <ConfirmDialog
+        id="settings-kiosk-enable-confirm-dialog"
+        open={confirmKioskEnable}
+        title="Aktifkan Mode Kiosk Layar Penuh?"
+        description="Jendela kasir akan dikunci ke layar penuh. Tekan Ctrl+Shift+K (atau Cmd+Shift+K di macOS) untuk keluar kapan saja."
+        confirmLabel="Ya, Aktifkan Kiosk"
+        busy={togglingKiosk}
+        onConfirm={() => {
+          setConfirmKioskEnable(false);
+          void handleToggleKioskLive();
+        }}
+        onCancel={() => setConfirmKioskEnable(false)}
+      />
+
+      <ConfirmDialog
+        id="settings-install-update-confirm-dialog"
+        open={confirmInstallUpdate}
+        title="Pasang Pembaruan Aplikasi?"
+        description={
+          updateResult?.latest_version
+            ? `Pasang Fahinex POS Desktop v${updateResult.latest_version} sekarang? Aplikasi mungkin perlu dimulai ulang setelah instalasi selesai.`
+            : 'Pasang pembaruan aplikasi desktop sekarang?'
+        }
+        confirmLabel="Ya, Pasang Sekarang"
+        busy={installingUpdate}
+        onConfirm={() => {
+          setConfirmInstallUpdate(false);
+          void handleInstallAppUpdate();
+        }}
+        onCancel={() => setConfirmInstallUpdate(false)}
+      />
+
+      <ConfirmDialog
+        id="settings-critical-save-confirm-dialog"
+        open={Boolean(pendingCriticalSave)}
+        title="Konfirmasi Perubahan Pengaturan Penting"
+        description="Perubahan berikut akan langsung berlaku di seluruh perangkat kasir cabang ini. Lanjutkan menyimpan?"
+        details={
+          pendingCriticalSave && (
+            <ul className="list-disc pl-4 space-y-1 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface">
+              {pendingCriticalSave.map(item => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )
+        }
+        confirmLabel="Ya, Simpan Pengaturan"
+        busy={saving}
+        onConfirm={() => void executeSaveSettings()}
+        onCancel={() => setPendingCriticalSave(null)}
+      />
 
       <SupportContactModal
         key={upgradeSupportOpen ? 'upgrade-billing-open' : 'upgrade-billing-closed'}

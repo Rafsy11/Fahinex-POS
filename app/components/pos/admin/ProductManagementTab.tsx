@@ -116,6 +116,15 @@ export default function ProductManagementTab({
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [pendingCsvImport, setPendingCsvImport] = useState<{
+    totalRows: number;
+    newCount: number;
+    overwriteCount: number;
+  } | null>(null);
+  const [pendingSaveEdit, setPendingSaveEdit] = useState<{
+    payload: Record<string, unknown>;
+    reasons: string[];
+  } | null>(null);
 
   // Keep a full catalog snapshot whenever unfiltered products refresh
   useDeferredEffect(() => {
@@ -508,6 +517,22 @@ export default function ProductManagementTab({
     }
   };
 
+  const requestCsvImportConfirm = () => {
+    if (csvRows.length === 0 || importingCsv) return;
+    const existingBarcodes = new Set(catalogPool.map(p => normalizeBarcodeInput(p.barcode)));
+    let overwriteCount = 0;
+    for (const row of csvRows) {
+      if (existingBarcodes.has(normalizeBarcodeInput(row.barcode))) {
+        overwriteCount += 1;
+      }
+    }
+    setPendingCsvImport({
+      totalRows: csvRows.length,
+      newCount: Math.max(0, csvRows.length - overwriteCount),
+      overwriteCount,
+    });
+  };
+
   const handleCommitCsvImport = async () => {
     if (csvRows.length === 0 || importingCsv) return;
     setImportingCsv(true);
@@ -825,6 +850,44 @@ export default function ProductManagementTab({
       return;
     }
 
+    const payload: Record<string, unknown> = {
+      barcode: cleanedBarcode,
+      name: cleanedName,
+      category: cleanedCategory,
+      unit: cleanedUnit,
+      cost_price: costPriceNum,
+      sell_price: sellPriceNum,
+      stock_qty: stockQtyNum,
+      reorder_threshold: reorderThresholdNum,
+      is_consignment: isConsignment,
+      consignment_supplier_name: isConsignment ? consignmentSupplierName.trim() : null,
+      consignment_cost_share: isConsignment ? supplierCostShareNum : null,
+      nearest_expiry_date: nearestExpiryDate ? nearestExpiryDate.substring(0, 10) : null,
+      ...(editingProduct || serializedTiers.payload.length > 0
+        ? { pricing_tiers: serializedTiers.payload }
+        : {}),
+    };
+
+    if (editingProduct) {
+      const reasons: string[] = [];
+      if (isSellBelowCost) {
+        reasons.push(
+          `Harga jual (Rp ${sellPriceNum.toLocaleString('id-ID')}) lebih rendah dari harga modal (Rp ${costPriceNum.toLocaleString('id-ID')})`
+        );
+      }
+      if (editingProduct.has_image && productImageRemoved && !productImageDraft) {
+        reasons.push('Foto produk lama akan dihapus permanen dari katalog visual');
+      }
+      if (reasons.length > 0) {
+        setPendingSaveEdit({ payload, reasons });
+        return;
+      }
+    }
+
+    await executeSaveProduct(payload);
+  };
+
+  const executeSaveProduct = async (payload: Record<string, unknown>) => {
     setSaving(true);
     setFormError('');
 
@@ -835,23 +898,7 @@ export default function ProductManagementTab({
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          barcode: cleanedBarcode,
-          name: cleanedName,
-          category: cleanedCategory,
-          unit: cleanedUnit,
-          cost_price: costPriceNum,
-          sell_price: sellPriceNum,
-          stock_qty: stockQtyNum,
-          reorder_threshold: reorderThresholdNum,
-          is_consignment: isConsignment,
-          consignment_supplier_name: isConsignment ? consignmentSupplierName.trim() : null,
-          consignment_cost_share: isConsignment ? supplierCostShareNum : null,
-          nearest_expiry_date: nearestExpiryDate ? nearestExpiryDate.substring(0, 10) : null,
-          ...(editingProduct || serializedTiers.payload.length > 0
-            ? { pricing_tiers: serializedTiers.payload }
-            : {}),
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (res.ok) {
@@ -917,6 +964,7 @@ export default function ProductManagementTab({
       setFormError('Koneksi ke server terputus. Periksa jaringan Anda.');
     } finally {
       setSaving(false);
+      setPendingSaveEdit(null);
     }
   };
 
@@ -2152,7 +2200,7 @@ export default function ProductManagementTab({
             <button
               type="button"
               disabled={importingCsv || parsingImportFile || csvRows.length === 0}
-              onClick={() => void handleCommitCsvImport()}
+              onClick={requestCsvImportConfirm}
               className="px-5 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-on-primary text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {importingCsv ? (
@@ -2379,6 +2427,71 @@ export default function ProductManagementTab({
       </ModalDialog>
 
       {/* Confirmation Dialog for Product Archiving */}
+      <ConfirmDialog
+        id="product-csv-import-confirm-dialog"
+        open={Boolean(pendingCsvImport)}
+        title="Konfirmasi Impor Katalog Massal"
+        description={
+          pendingCsvImport
+            ? `Impor ${pendingCsvImport.totalRows} baris produk ke katalog cabang ini? Barcode yang sudah ada akan ditimpa (diperbarui) dengan data dari file.`
+            : ''
+        }
+        details={
+          pendingCsvImport && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+              <div className="flex justify-between gap-2">
+                <span className="text-on-surface-variant">Produk baru (perkiraan)</span>
+                <strong className="text-success">{pendingCsvImport.newCount}</strong>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-on-surface-variant">Menimpa produk lama (upsert)</span>
+                <strong className="text-warning">{pendingCsvImport.overwriteCount}</strong>
+              </div>
+              <div className="flex justify-between gap-2 border-t border-outline-variant pt-1">
+                <span className="text-on-surface-variant">Total baris diproses</span>
+                <strong>{pendingCsvImport.totalRows}</strong>
+              </div>
+            </div>
+          )
+        }
+        confirmLabel="Ya, Mulai Impor"
+        tone="danger"
+        busy={importingCsv}
+        onConfirm={() => {
+          setPendingCsvImport(null);
+          void handleCommitCsvImport();
+        }}
+        onCancel={() => setPendingCsvImport(null)}
+      />
+
+      <ConfirmDialog
+        id="product-edit-risk-confirm-dialog"
+        open={Boolean(pendingSaveEdit && editingProduct)}
+        title="Konfirmasi Perubahan Produk Berisiko"
+        description={
+          editingProduct
+            ? `Simpan perubahan pada "${editingProduct.name}" dengan catatan risiko berikut?`
+            : ''
+        }
+        details={
+          pendingSaveEdit && (
+            <ul className="list-disc pl-4 space-y-1 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface">
+              {pendingSaveEdit.reasons.map(reason => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          )
+        }
+        confirmLabel="Ya, Tetap Simpan"
+        tone="danger"
+        busy={saving}
+        onConfirm={() => {
+          if (!pendingSaveEdit) return;
+          void executeSaveProduct(pendingSaveEdit.payload);
+        }}
+        onCancel={() => setPendingSaveEdit(null)}
+      />
+
       <ConfirmDialog
         id="product-confirm-dialog"
         open={Boolean(confirmState)}

@@ -218,6 +218,13 @@ export default function LoyaltyMembersTab({
   // Deactivate confirm
   const [deleteTarget, setDeleteTarget] = useState<LoyaltyCustomerRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [pendingToggleBenefit, setPendingToggleBenefit] = useState<BenefitRow | null>(null);
+  const [togglingBenefit, setTogglingBenefit] = useState(false);
+  const [pendingSaveProgram, setPendingSaveProgram] = useState(false);
+  const [pendingManualAdjust, setPendingManualAdjust] = useState<{
+    delta: number;
+    note: string;
+  } | null>(null);
 
   const availableCategories = React.useMemo(() => {
     const set = new Set<string>();
@@ -496,7 +503,8 @@ export default function LoyaltyMembersTab({
     }
   };
 
-  const handleToggleBenefitActive = async (b: BenefitRow) => {
+  const executeToggleBenefitActive = async (b: BenefitRow) => {
+    setTogglingBenefit(true);
     try {
       const res = await fetch(`/api/loyalty/benefits/${b.id}`, {
         method: 'PATCH',
@@ -516,6 +524,9 @@ export default function LoyaltyMembersTab({
       }
     } catch {
       onToast('Koneksi bermasalah saat mengubah status benefit.', 'error');
+    } finally {
+      setTogglingBenefit(false);
+      setPendingToggleBenefit(null);
     }
   };
 
@@ -549,17 +560,8 @@ export default function LoyaltyMembersTab({
     return () => clearTimeout(timer);
   }, [search, fetchCustomers]);
 
-  const handleSaveProgram = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (programTargetWarn || programRewardWarn || programMinSpendWarn) {
-      onToast('Perbaiki peringatan input angka pada aturan stempel terlebih dahulu.', 'error');
-      return;
-    }
+  const executeSaveProgram = async () => {
     const targetNum = parseInt(programTargetStr, 10);
-    if (!Number.isInteger(targetNum) || targetNum < 2 || targetNum > 50) {
-      setProgramTargetWarn('Target stempel harus bilangan bulat antara 2 sampai 50.');
-      return;
-    }
     setSavingProgram(true);
     try {
       const payload = { ...programDraft, stamps_target: targetNum };
@@ -588,7 +590,22 @@ export default function LoyaltyMembersTab({
       onToast('Koneksi bermasalah saat menyimpan pengaturan.', 'error');
     } finally {
       setSavingProgram(false);
+      setPendingSaveProgram(false);
     }
+  };
+
+  const handleSaveProgram = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (programTargetWarn || programRewardWarn || programMinSpendWarn) {
+      onToast('Perbaiki peringatan input angka pada aturan stempel terlebih dahulu.', 'error');
+      return;
+    }
+    const targetNum = parseInt(programTargetStr, 10);
+    if (!Number.isInteger(targetNum) || targetNum < 2 || targetNum > 50) {
+      setProgramTargetWarn('Target stempel harus bilangan bulat antara 2 sampai 50.');
+      return;
+    }
+    setPendingSaveProgram(true);
   };
 
   const handleCreateMember = async (e: React.FormEvent) => {
@@ -644,19 +661,8 @@ export default function LoyaltyMembersTab({
     }
   };
 
-  const handleManualAdjust = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeManualAdjust = async (delta: number, note: string) => {
     if (!detailMember) return;
-    if (!/^-?\d+$/.test(adjustDelta.trim())) {
-      setAdjustDeltaWarn('Masukkan bilangan bulat positif atau negatif (contoh: 1 atau -1).');
-      return;
-    }
-    const delta = parseInt(adjustDelta.trim(), 10);
-    if (!Number.isInteger(delta) || delta === 0 || delta < -50 || delta > 50) {
-      setAdjustDeltaWarn('Perubahan stempel harus antara -50 sampai 50 dan selain 0.');
-      return;
-    }
-    setAdjustDeltaWarn(null);
     setAdjusting(true);
     try {
       const res = await fetch(`/api/customers/${detailMember.id}`, {
@@ -664,7 +670,7 @@ export default function LoyaltyMembersTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stamp_delta: delta,
-          stamp_note: adjustNote.trim() || 'Penyesuaian manual pemilik',
+          stamp_note: note || 'Penyesuaian manual pemilik',
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -679,7 +685,27 @@ export default function LoyaltyMembersTab({
       onToast('Koneksi bermasalah saat menyesuaikan stempel.', 'error');
     } finally {
       setAdjusting(false);
+      setPendingManualAdjust(null);
     }
+  };
+
+  const handleManualAdjust = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailMember) return;
+    if (!/^-?\d+$/.test(adjustDelta.trim())) {
+      setAdjustDeltaWarn('Masukkan bilangan bulat positif atau negatif (contoh: 1 atau -1).');
+      return;
+    }
+    const delta = parseInt(adjustDelta.trim(), 10);
+    if (!Number.isInteger(delta) || delta === 0 || delta < -50 || delta > 50) {
+      setAdjustDeltaWarn('Perubahan stempel harus antara -50 sampai 50 dan selain 0.');
+      return;
+    }
+    setAdjustDeltaWarn(null);
+    setPendingManualAdjust({
+      delta,
+      note: adjustNote.trim() || 'Penyesuaian manual pemilik',
+    });
   };
 
   const confirmDeactivate = async () => {
@@ -987,7 +1013,7 @@ export default function LoyaltyMembersTab({
                       <div className="pt-2.5 border-t border-outline-variant/60 flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => void handleToggleBenefitActive(b)}
+                          onClick={() => setPendingToggleBenefit(b)}
                           className="px-2.5 py-1 rounded-md border border-outline-variant bg-surface-container-low hover:bg-surface-container-high text-xs font-medium text-on-surface cursor-pointer"
                         >
                           {b.is_active ? 'Nonaktifkan' : 'Aktifkan'}
@@ -1994,6 +2020,88 @@ export default function LoyaltyMembersTab({
           </div>
         </form>
       </ModalDialog>
+
+      <ConfirmDialog
+        id="loyalty-toggle-benefit-confirm-dialog"
+        open={Boolean(pendingToggleBenefit)}
+        title={pendingToggleBenefit?.is_active ? 'Nonaktifkan Benefit Member?' : 'Aktifkan Benefit Member?'}
+        description={
+          pendingToggleBenefit
+            ? pendingToggleBenefit.is_active
+              ? `Benefit "${pendingToggleBenefit.name}" tidak akan lagi berlaku otomatis di kasir.`
+              : `Benefit "${pendingToggleBenefit.name}" akan langsung berlaku otomatis di kasir saat member dipilih.`
+            : ''
+        }
+        confirmLabel={pendingToggleBenefit?.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+        tone={pendingToggleBenefit?.is_active ? 'danger' : 'primary'}
+        busy={togglingBenefit}
+        onConfirm={() => {
+          if (!pendingToggleBenefit) return;
+          void executeToggleBenefitActive(pendingToggleBenefit);
+        }}
+        onCancel={() => setPendingToggleBenefit(null)}
+      />
+
+      <ConfirmDialog
+        id="loyalty-save-program-confirm-dialog"
+        open={pendingSaveProgram}
+        title="Simpan Aturan Program Stempel?"
+        description="Perubahan aturan program stempel berlaku untuk seluruh cabang dalam usaha/tenant ini."
+        details={
+          <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+            <div>Status: <strong>{programDraft.enabled ? 'Aktif' : 'Nonaktif'}</strong></div>
+            <div>Target tukar: <strong>{programTargetStr} stempel</strong></div>
+            <div>Nominal hadiah: <strong>Rp {Math.round(programDraft.reward_discount_amount).toLocaleString('id-ID')}</strong></div>
+            <div>Min. belanja/stempel: <strong>Rp {Math.round(programDraft.min_spend_per_stamp).toLocaleString('id-ID')}</strong></div>
+          </div>
+        }
+        confirmLabel="Ya, Simpan Aturan"
+        busy={savingProgram}
+        onConfirm={() => void executeSaveProgram()}
+        onCancel={() => setPendingSaveProgram(false)}
+      />
+
+      <ConfirmDialog
+        id="loyalty-manual-adjust-confirm-dialog"
+        open={Boolean(pendingManualAdjust && detailMember)}
+        title="Konfirmasi Penyesuaian Stempel"
+        description={
+          detailMember
+            ? `Terapkan perubahan saldo stempel manual untuk member "${detailMember.name}"?`
+            : ''
+        }
+        details={
+          pendingManualAdjust && detailMember && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+              <div>
+                Saldo stempel:{' '}
+                <strong>
+                  {detailMember.stamp_balance} →{' '}
+                  {Math.max(0, detailMember.stamp_balance + pendingManualAdjust.delta)}
+                </strong>{' '}
+                <span
+                  className={`font-mono font-semibold ${
+                    pendingManualAdjust.delta >= 0 ? 'text-success' : 'text-error'
+                  }`}
+                >
+                  ({pendingManualAdjust.delta >= 0 ? `+${pendingManualAdjust.delta}` : pendingManualAdjust.delta})
+                </span>
+              </div>
+              <div className="text-on-surface-variant break-words">
+                Alasan: {pendingManualAdjust.note}
+              </div>
+            </div>
+          )
+        }
+        confirmLabel="Ya, Terapkan"
+        tone={pendingManualAdjust && pendingManualAdjust.delta < 0 ? 'danger' : 'primary'}
+        busy={adjusting}
+        onConfirm={() => {
+          if (!pendingManualAdjust) return;
+          void executeManualAdjust(pendingManualAdjust.delta, pendingManualAdjust.note);
+        }}
+        onCancel={() => setPendingManualAdjust(null)}
+      />
 
       <ConfirmDialog
         id="loyalty-delete-benefit-dialog"

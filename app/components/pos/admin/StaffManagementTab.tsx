@@ -67,6 +67,11 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
 
   const [toggleTarget, setToggleTarget] = useState<StaffMember | null>(null);
   const [toggling, setToggling] = useState(false);
+  const [pendingEditConfirm, setPendingEditConfirm] = useState<{
+    payload: Record<string, unknown>;
+    changes: string[];
+    isPrivilegeEscalation: boolean;
+  } | null>(null);
 
   useDeferredEffect(() => {
     if (outletId) {
@@ -194,6 +199,39 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
       ? validateStaffPassword(pin, role)
       : null;
 
+  const executeSaveStaff = async (payload: Record<string, unknown>) => {
+    setSaving(true);
+    try {
+      const url = editing ? `/api/staff/${editing.id}` : '/api/staff';
+      const method = editing ? 'PATCH' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFormError(extractHttpResponseError(res, data, 'Gagal menyimpan data karyawan.').message);
+        return;
+      }
+
+      onToast(
+        editing
+          ? `Akun "${editing.username}" berhasil diperbarui.`
+          : `Akun ${ROLE_LABELS[role] || role} "${username.trim().toLowerCase()}" berhasil dibuat.`,
+        'success'
+      );
+      setFormOpen(false);
+      await fetchStaff();
+    } catch {
+      setFormError('Koneksi bermasalah. Coba lagi.');
+    } finally {
+      setSaving(false);
+      setPendingEditConfirm(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -220,51 +258,57 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
       return;
     }
 
-    setSaving(true);
+    const resolvedOutletPayload = role === 'owner' ? (selectedOutletId || null) : selectedOutletId;
+    const payload = editing
+      ? {
+          full_name: fullName.trim(),
+          role,
+          outlet_id: resolvedOutletPayload,
+          ...(pin.trim() ? { pin } : {}),
+        }
+      : {
+          username: username.trim().toLowerCase(),
+          full_name: fullName.trim(),
+          role,
+          outlet_id: resolvedOutletPayload,
+          pin,
+        };
 
-    try {
-      const url = editing ? `/api/staff/${editing.id}` : '/api/staff';
-      const method = editing ? 'PATCH' : 'POST';
-      const resolvedOutletPayload = role === 'owner' ? (selectedOutletId || null) : selectedOutletId;
-      const payload = editing
-        ? {
-            full_name: fullName.trim(),
-            role,
-            outlet_id: resolvedOutletPayload,
-            ...(pin.trim() ? { pin } : {}),
-          }
-        : {
-            username: username.trim().toLowerCase(),
-            full_name: fullName.trim(),
-            role,
-            outlet_id: resolvedOutletPayload,
-            pin,
-          };
+    if (editing) {
+      const changes: string[] = [];
+      const roleChanged = role !== editing.role;
+      const prevOutletId = editing.outlet_id || null;
+      const outletChanged = (resolvedOutletPayload || null) !== prevOutletId;
+      const pinChanged = pin.trim().length > 0;
 
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setFormError(extractHttpResponseError(res, data, 'Gagal menyimpan data karyawan.').message);
-        return;
+      if (roleChanged) {
+        changes.push(`Peran: ${ROLE_LABELS[editing.role] || editing.role} → ${ROLE_LABELS[role] || role}`);
+      }
+      if (outletChanged) {
+        const prevOutletLabel =
+          editing.outlet_name ||
+          outlets.find(o => o.id === prevOutletId)?.name ||
+          (editing.role === 'owner' ? 'Semua Cabang' : 'Cabang Utama');
+        const nextOutletLabel =
+          outlets.find(o => o.id === resolvedOutletPayload)?.name ||
+          (role === 'owner' ? 'Semua Cabang' : 'Cabang Utama');
+        changes.push(`Cabang: ${prevOutletLabel} → ${nextOutletLabel} (sesi aktif akan dicabut)`);
+      }
+      if (pinChanged) {
+        changes.push('Password / PIN akun akan di-reset');
       }
 
-      onToast(
-        editing
-          ? `Akun "${editing.username}" berhasil diperbarui.`
-          : `Akun ${ROLE_LABELS[role] || role} "${username.trim().toLowerCase()}" berhasil dibuat.`,
-        'success'
-      );
-      setFormOpen(false);
-      await fetchStaff();
-    } catch {
-      setFormError('Koneksi bermasalah. Coba lagi.');
-    } finally {
-      setSaving(false);
+      if (changes.length > 0) {
+        setPendingEditConfirm({
+          payload,
+          changes,
+          isPrivilegeEscalation: roleChanged && role === 'owner',
+        });
+        return;
+      }
     }
+
+    await executeSaveStaff(payload);
   };
 
   const handleConfirmToggle = async () => {
@@ -695,6 +739,39 @@ export default function StaffManagementTab({ onToast, outletId }: StaffManagemen
           )}
         </form>
       </ModalDialog>
+
+      {/* Sensitive Staff Edit Confirmation */}
+      <ConfirmDialog
+        id="staff-edit-confirm-dialog"
+        open={Boolean(pendingEditConfirm && editing)}
+        title="Konfirmasi Perubahan Akses Karyawan"
+        description={
+          editing
+            ? `Simpan perubahan sensitif untuk akun "${editing.username}"?${
+                pendingEditConfirm?.isPrivilegeEscalation
+                  ? ' Peringatan: promosi ke Pemilik memberi akses penuh ke seluruh cabang, laporan laba rugi, dan pengaturan toko.'
+                  : ''
+              }`
+            : ''
+        }
+        details={
+          pendingEditConfirm && (
+            <ul className="list-disc pl-4 space-y-1 rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface">
+              {pendingEditConfirm.changes.map(item => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )
+        }
+        confirmLabel="Ya, Simpan Perubahan"
+        tone="danger"
+        busy={saving}
+        onConfirm={() => {
+          if (!pendingEditConfirm) return;
+          void executeSaveStaff(pendingEditConfirm.payload);
+        }}
+        onCancel={() => setPendingEditConfirm(null)}
+      />
 
       {/* Activate / Deactivate Confirmation */}
       <ConfirmDialog

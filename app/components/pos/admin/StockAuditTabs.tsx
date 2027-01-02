@@ -7,6 +7,7 @@ import type { ShrinkageSummary } from '@/types/api';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { extractHttpResponseError } from '@/lib/api/client';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import BulkStockOpnamePanel from './BulkStockOpnamePanel';
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -82,6 +83,16 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
   const [adjustNote, setAdjustNote] = useState('');
   const [adjustError, setAdjustError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pendingAdjust, setPendingAdjust] = useState<{
+    product: Product;
+    movementType: MovementTypeOption;
+    qtyChange: number;
+    note: string;
+    currentStock: number;
+    delta: number;
+    projected: number;
+    valueDelta: number;
+  } | null>(null);
 
   const [recentAdjustments, setRecentAdjustments] = useState<StockMovement[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(false);
@@ -158,6 +169,46 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
       ? RESTOCK_QUICK_CHIPS
       : ADJUSTMENT_QUICK_CHIPS;
 
+  const executeStockAdjustment = async (params: {
+    product: Product;
+    movementType: MovementTypeOption;
+    qtyChange: number;
+    note: string;
+  }) => {
+    setSaving(true);
+    setAdjustError('');
+
+    try {
+      const res = await fetch('/api/products/adjust-stock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: params.product.id,
+          movementType: params.movementType,
+          qtyChange: params.qtyChange,
+          note: params.note,
+        }),
+      });
+
+      if (res.ok) {
+        onToast(`Penyesuaian stok produk "${params.product.name}" berhasil disimpan.`, 'success');
+        setSelectedProduct(null);
+        setAdjustQty('');
+        setAdjustNote('');
+        onStockAdjusted?.();
+        void fetchRecentAdjustments();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setAdjustError(extractHttpResponseError(res, err, 'Gagal menyesuaikan stok.').message);
+      }
+    } catch {
+      setAdjustError('Koneksi ke server terputus. Periksa jaringan Anda.');
+    } finally {
+      setSaving(false);
+      setPendingAdjust(null);
+    }
+  };
+
   const handleSubmitAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProduct) {
@@ -177,37 +228,26 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
       return;
     }
 
-    setSaving(true);
-    setAdjustError('');
+    const payload = {
+      product: selectedProduct,
+      movementType: adjustType,
+      qtyChange: adjustType === 'restock' ? Math.abs(parsedQty) : parsedQty,
+      note: adjustNote.trim(),
+    };
 
-    try {
-      const res = await fetch('/api/products/adjust-stock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productId: selectedProduct.id,
-          movementType: adjustType,
-          qtyChange: adjustType === 'restock' ? Math.abs(parsedQty) : parsedQty,
-          note: adjustNote.trim(),
-        }),
+    if (isShrinkageType || (adjustType === 'adjustment' && effectiveDelta < 0)) {
+      setAdjustError('');
+      setPendingAdjust({
+        ...payload,
+        currentStock,
+        delta: effectiveDelta,
+        projected: projectedStock,
+        valueDelta: inventoryValueDelta,
       });
-
-      if (res.ok) {
-        onToast(`Penyesuaian stok produk "${selectedProduct.name}" berhasil disimpan.`, 'success');
-        setSelectedProduct(null);
-        setAdjustQty('');
-        setAdjustNote('');
-        onStockAdjusted?.();
-        void fetchRecentAdjustments();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setAdjustError(extractHttpResponseError(res, err, 'Gagal menyesuaikan stok.').message);
-      }
-    } catch {
-      setAdjustError('Koneksi ke server terputus. Periksa jaringan Anda.');
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    await executeStockAdjustment(payload);
   };
 
   return (
@@ -611,6 +651,50 @@ export function StockAdjustTab({ onToast, onStockAdjusted }: StockAdjustTabProps
         </div>
       </div>
       )}
+
+      <ConfirmDialog
+        id="stock-adjust-confirm-dialog"
+        open={Boolean(pendingAdjust)}
+        title="Konfirmasi Pengurangan / Penyusutan Stok"
+        description={
+          pendingAdjust
+            ? `Catat ${formatMovementLabel(pendingAdjust.movementType).toLowerCase()} untuk "${pendingAdjust.product.name}"? Pengurangan stok akan langsung memengaruhi saldo persediaan dan laporan laba rugi.`
+            : ''
+        }
+        details={
+          pendingAdjust && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+              <div>
+                Tipe: <strong>{formatMovementLabel(pendingAdjust.movementType)}</strong>
+              </div>
+              <div>
+                Stok:{' '}
+                <strong>
+                  {pendingAdjust.currentStock.toLocaleString('id-ID')} →{' '}
+                  {pendingAdjust.projected.toLocaleString('id-ID')} {pendingAdjust.product.unit}
+                </strong>{' '}
+                <span className="text-error font-mono font-semibold">
+                  ({pendingAdjust.delta.toLocaleString('id-ID')})
+                </span>
+              </div>
+              <div>
+                Estimasi dampak nilai:{' '}
+                <strong className="text-error font-mono">
+                  - Rp {Math.abs(Math.round(pendingAdjust.valueDelta)).toLocaleString('id-ID')}
+                </strong>
+              </div>
+            </div>
+          )
+        }
+        confirmLabel="Ya, Simpan Pengurangan"
+        tone="danger"
+        busy={saving}
+        onConfirm={() => {
+          if (!pendingAdjust) return;
+          void executeStockAdjustment(pendingAdjust);
+        }}
+        onCancel={() => setPendingAdjust(null)}
+      />
     </div>
   );
 }

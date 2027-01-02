@@ -3,6 +3,7 @@
 import React, { useCallback, useState } from 'react';
 import { AlertTriangle, Calendar, Layers, Loader2, PackagePlus, RefreshCw } from 'lucide-react';
 import ModalDialog from '@/components/ui/ModalDialog';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { useDeferredEffect } from '@/lib/useDeferredEffect';
 import { extractHttpResponseError } from '@/lib/api/client';
 import { sanitizeNumericFieldInput, validateNumericInputValue } from '@/lib/pos/product-input-validation';
@@ -90,6 +91,11 @@ export default function ProductBatchesModal({
   const [adjustQty, setAdjustQty] = useState('');
   const [adjustReason, setAdjustReason] = useState<'expired' | 'damaged' | 'adjustment'>('expired');
   const [adjustWarn, setAdjustWarn] = useState<string | null>(null);
+  const [pendingBatchAdjust, setPendingBatchAdjust] = useState<{
+    batch: ProductBatchItem;
+    qty: number;
+    reason: 'expired' | 'damaged' | 'adjustment';
+  } | null>(null);
 
   const fetchBatches = useCallback(async () => {
     if (!productId || !open) return;
@@ -167,7 +173,7 @@ export default function ProductBatchesModal({
     }
   };
 
-  const handleAdjustBatch = async (batch: ProductBatchItem) => {
+  const handleAdjustBatch = (batch: ProductBatchItem) => {
     if (!productId) return;
     const check = validateNumericInputValue(adjustQty, {
       kind: 'quantity',
@@ -180,6 +186,17 @@ export default function ProductBatchesModal({
       setAdjustWarn(check.warning);
       return;
     }
+    setAdjustWarn(null);
+    setPendingBatchAdjust({
+      batch,
+      qty: check.value,
+      reason: adjustReason,
+    });
+  };
+
+  const executeConfirmedBatchAdjust = async () => {
+    if (!productId || !pendingBatchAdjust) return;
+    const { batch, qty, reason } = pendingBatchAdjust;
     setSavingBatch(true);
     setError('');
     try {
@@ -189,8 +206,8 @@ export default function ProductBatchesModal({
         body: JSON.stringify({
           action: 'adjust',
           batch_id: batch.id,
-          qty_delta: adjustReason === 'adjustment' ? -check.value : -check.value,
-          reason: adjustReason,
+          qty_delta: -qty,
+          reason,
           note: `Hapus/kurang batch ${batch.batch_code}`,
         }),
       });
@@ -209,10 +226,12 @@ export default function ProductBatchesModal({
       setError('Koneksi bermasalah saat menyesuaikan batch.');
     } finally {
       setSavingBatch(false);
+      setPendingBatchAdjust(null);
     }
   };
 
   return (
+    <>
     <ModalDialog
       id="product-batches-dialog"
       open={open}
@@ -480,5 +499,57 @@ export default function ProductBatchesModal({
         </div>
       </div>
     </ModalDialog>
+
+    <ConfirmDialog
+      id="batch-adjust-confirm-dialog"
+      open={Boolean(pendingBatchAdjust)}
+      title="Konfirmasi Pengurangan / Write-Off Batch"
+      description={
+        pendingBatchAdjust
+          ? `Tindakan ini akan mengurangi stok batch ${pendingBatchAdjust.batch.batch_code} dan mencatat kerugian penyusutan pada laporan laba rugi.`
+          : ''
+      }
+      details={
+        pendingBatchAdjust && (
+          <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+            <div>
+              Alasan:{' '}
+              <strong>
+                {pendingBatchAdjust.reason === 'expired'
+                  ? 'Kedaluwarsa'
+                  : pendingBatchAdjust.reason === 'damaged'
+                  ? 'Rusak'
+                  : 'Koreksi Stok'}
+              </strong>
+            </div>
+            <div>
+              Sisa batch:{' '}
+              <strong>
+                {pendingBatchAdjust.batch.qty_remaining} →{' '}
+                {Math.max(0, pendingBatchAdjust.batch.qty_remaining - pendingBatchAdjust.qty)}{' '}
+                {productUnit}
+              </strong>
+            </div>
+            {canSeeCost && (
+              <div>
+                Estimasi nilai modal:{' '}
+                <strong className="text-error">
+                  Rp{' '}
+                  {Math.round(
+                    pendingBatchAdjust.qty * pendingBatchAdjust.batch.cost_price
+                  ).toLocaleString('id-ID')}
+                </strong>
+              </div>
+            )}
+          </div>
+        )
+      }
+      confirmLabel="Ya, Kurangi Batch"
+      tone="danger"
+      busy={savingBatch}
+      onConfirm={executeConfirmedBatchAdjust}
+      onCancel={() => setPendingBatchAdjust(null)}
+    />
+    </>
   );
 }

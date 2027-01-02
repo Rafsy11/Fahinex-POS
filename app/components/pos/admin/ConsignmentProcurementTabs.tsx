@@ -396,7 +396,43 @@ export function ConsignmentTab({ onToast }: TabProps) {
         id="consignment-settle-confirm-dialog"
         open={Boolean(settleSupplier)}
         title="Lunasi Setoran Konsinyasi?"
-        description={settleSupplier ? `Seluruh setoran penjualan barang titipan untuk "${settleSupplier}" akan ditandai lunas.` : ''}
+        description={
+          settleSupplier
+            ? `Seluruh setoran penjualan barang titipan yang belum dibayar untuk "${settleSupplier}" akan ditandai lunas secara permanen.`
+            : ''
+        }
+        details={
+          settleSupplier && (() => {
+            const summaryRow = consignmentSummary.find(s => s.supplier_name === settleSupplier);
+            const unpaidLogs = consignmentLogs.filter(
+              l => l.supplier_name === settleSupplier && l.status !== 'paid'
+            );
+            const unpaidTotal = summaryRow
+              ? Number(summaryRow.total_unpaid_owed)
+              : unpaidLogs.reduce((acc, row) => acc + Number(row.total_owed || 0), 0);
+            const unpaidUnits = unpaidLogs.reduce((acc, row) => acc + Number(row.qty_sold || 0), 0);
+            return (
+              <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 text-on-surface tabular-nums">
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Supplier</span>
+                  <strong className="truncate max-w-[14rem]">{settleSupplier}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Catatan belum lunas</span>
+                  <strong>
+                    {unpaidLogs.length} item{unpaidUnits > 0 ? ` (${unpaidUnits} unit)` : ''}
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2 border-t border-outline-variant pt-1">
+                  <span className="text-on-surface-variant">Total setoran dibayar</span>
+                  <strong className="font-mono text-primary">
+                    Rp {Math.round(unpaidTotal).toLocaleString('id-ID')}
+                  </strong>
+                </div>
+              </div>
+            );
+          })()
+        }
         confirmLabel="Ya, Lunasi"
         tone="primary"
         busy={saving}

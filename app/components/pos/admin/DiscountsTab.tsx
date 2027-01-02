@@ -113,6 +113,8 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
 
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [toggleTarget, setToggleTarget] = useState<Discount | null>(null);
+  const [toggling, setToggling] = useState(false);
 
   const availableCategories = React.useMemo(() => {
     const set = new Set<string>();
@@ -330,15 +332,21 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
     }
   };
 
-  const handleToggleDiscountStatus = async (d: Discount) => {
+  const handleConfirmToggleDiscount = async () => {
+    if (!toggleTarget) return;
+    setToggling(true);
     try {
-      const res = await fetch(`/api/discounts/${d.id}`, {
+      const nextActive = !toggleTarget.is_active;
+      const res = await fetch(`/api/discounts/${toggleTarget.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_active: !d.is_active }),
+        body: JSON.stringify({ is_active: nextActive }),
       });
       if (res.ok) {
-        onToast('Status diskon diubah.', 'success');
+        onToast(
+          `Diskon "${toggleTarget.name}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}.`,
+          'success'
+        );
         fetchDiscounts();
       } else {
         const err = await res.json().catch(() => ({}));
@@ -349,6 +357,9 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
       }
     } catch {
       onToast('Koneksi ke server terputus. Periksa jaringan Anda.', 'error');
+    } finally {
+      setToggling(false);
+      setToggleTarget(null);
     }
   };
 
@@ -472,7 +483,7 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
                     <td className="p-3 text-center">
                       <button
                         type="button"
-                        onClick={() => handleToggleDiscountStatus(d)}
+                        onClick={() => setToggleTarget(d)}
                         className={`px-2.5 py-0.5 rounded-full text-[0.6875rem] font-medium cursor-pointer transition-colors border ${
                           d.is_active
                             ? 'bg-success-container text-on-success-container border-success/25 hover:opacity-90'
@@ -845,6 +856,24 @@ export default function DiscountsTab({ onToast }: DiscountsTabProps) {
           </div>
         </form>
       </ModalDialog>
+
+      <ConfirmDialog
+        id="discounts-toggle-confirm-dialog"
+        open={Boolean(toggleTarget)}
+        title={toggleTarget?.is_active ? 'Nonaktifkan Diskon?' : 'Aktifkan Diskon?'}
+        description={
+          toggleTarget
+            ? toggleTarget.is_active
+              ? `Promo "${toggleTarget.name}" tidak akan lagi berlaku di kasir hingga diaktifkan kembali.`
+              : `Promo "${toggleTarget.name}" akan langsung aktif dan memengaruhi harga transaksi di kasir.`
+            : ''
+        }
+        confirmLabel={toggleTarget?.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+        tone={toggleTarget?.is_active ? 'danger' : 'primary'}
+        busy={toggling}
+        onConfirm={handleConfirmToggleDiscount}
+        onCancel={() => setToggleTarget(null)}
+      />
 
       <ConfirmDialog
         id="discounts-delete-confirm-dialog"
