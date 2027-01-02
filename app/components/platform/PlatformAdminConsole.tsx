@@ -18,7 +18,8 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { PlanTier, SubscriptionState, TenantSubscriptionSummary } from '@/lib/saas/plans';
+import { getPlanLimits, type PlanTier, type SubscriptionState, type TenantSubscriptionSummary } from '@/lib/saas/plans';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ThemeToggleControl from '@/components/ui/ThemeToggleControl';
 
 const DEFAULT_TENANT_ID = '00000000-0000-4000-8000-000000000001';
@@ -244,7 +245,14 @@ export function PlatformAdminConsole() {
     days: number;
     label: string;
   } | null>(null);
-  const quickConfirmDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [pendingPlanChange, setPendingPlanChange] = useState<{
+    tenant: PlatformTenantRow;
+    nextPlan: PlanTier;
+  } | null>(null);
+  const [pendingResetTenant, setPendingResetTenant] = useState<PlatformTenantRow | null>(null);
+  const [pendingUndo, setPendingUndo] = useState<UndoActionState | null>(null);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const [deleteModalTenant, setDeleteModalTenant] = useState<PlatformTenantRow | null>(null);
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
@@ -400,13 +408,6 @@ export function PlatformAdminConsole() {
   }, [durationModalTenant]);
 
   useEffect(() => {
-    const dialog = quickConfirmDialogRef.current;
-    if (!dialog) return;
-    if (quickConfirmState && !dialog.open) dialog.showModal();
-    else if (!quickConfirmState && dialog.open) dialog.close();
-  }, [quickConfirmState]);
-
-  useEffect(() => {
     const dialog = deleteDialogRef.current;
     if (!dialog) return;
     if (deleteModalTenant && !dialog.open) dialog.showModal();
@@ -447,9 +448,12 @@ export function PlatformAdminConsole() {
   }
 
   async function handleLogout() {
+    setLoggingOut(true);
     try {
       await fetch('/api/platform/auth', { method: 'DELETE' });
     } finally {
+      setLoggingOut(false);
+      setConfirmLogoutOpen(false);
       setTenants([]);
       setBanner(null);
       setAuthState('unauthenticated');
@@ -821,7 +825,7 @@ export function PlatformAdminConsole() {
             </button>
             <button
               type="button"
-              onClick={() => void handleLogout()}
+              onClick={() => setConfirmLogoutOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container)] px-3 py-2 text-xs font-medium text-[var(--on-surface-variant)] hover:text-[var(--error)] hover:border-[var(--error)]/40 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
@@ -868,7 +872,7 @@ export function PlatformAdminConsole() {
                 <button
                   type="button"
                   disabled={busyTenantId === banner.undo.tenantId}
-                  onClick={() => banner.undo && void handleUndoLast(banner.undo)}
+                  onClick={() => banner.undo && setPendingUndo(banner.undo)}
                   className="inline-flex items-center gap-1 rounded-md border border-current/30 bg-black/10 px-2.5 py-1 text-xs font-semibold hover:bg-black/20 disabled:opacity-50 cursor-pointer"
                 >
                   <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -989,13 +993,11 @@ export function PlatformAdminConsole() {
                           aria-label={`Paket untuk ${tenant.name}`}
                           value={tenant.plan_tier}
                           disabled={isBusy}
-                          onChange={e =>
-                            void patchTenant(
-                              tenant,
-                              { plan_tier: e.target.value as PlanTier },
-                              `Paket diubah ke ${e.target.value.toUpperCase()}.`
-                            )
-                          }
+                          onChange={e => {
+                            const nextPlan = e.target.value as PlanTier;
+                            if (nextPlan === tenant.plan_tier) return;
+                            setPendingPlanChange({ tenant, nextPlan });
+                          }}
                           className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1.5 text-xs font-medium text-[var(--on-surface)] disabled:opacity-50"
                         >
                           {PLAN_OPTIONS.map(opt => (
@@ -1079,7 +1081,7 @@ export function PlatformAdminConsole() {
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleGenerateResetLink(tenant)}
+                            onClick={() => setPendingResetTenant(tenant)}
                             className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-xs font-medium text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
                           >
                             <KeyRound className="h-3 w-3" aria-hidden="true" />
@@ -1118,6 +1120,7 @@ export function PlatformAdminConsole() {
         ref={resetDialogRef}
         aria-labelledby="reset-link-dialog-title"
         onClose={() => setResetModalData(null)}
+        {...({ closedby: 'any' } as Record<string, string>)}
         className="m-auto w-full max-w-lg rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60 backdrop:overflow-hidden backdrop:overscroll-contain"
       >
         {resetModalData && (
@@ -1197,16 +1200,22 @@ export function PlatformAdminConsole() {
       <dialog
         ref={statusDialogRef}
         aria-labelledby="status-dialog-title"
-        onClose={() => setStatusModalTenant(null)}
-        className="m-auto w-full max-w-lg rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
+        onClose={() => {
+          if (statusModalTenant && busyTenantId === statusModalTenant.id) return;
+          setStatusModalTenant(null);
+        }}
+        {...({
+          closedby: statusModalTenant && busyTenantId === statusModalTenant.id ? 'none' : 'any',
+        } as Record<string, string>)}
+        className="m-auto w-full max-w-lg rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60 backdrop:overflow-hidden backdrop:overscroll-contain"
       >
         {statusModalTenant && (
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 id="status-dialog-title" className="text-lg font-semibold">
+                <h1 id="status-dialog-title" className="text-lg font-semibold">
                   Ubah Status Akun
-                </h2>
+                </h1>
                 <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
                   {statusModalTenant.name} · Status saat ini:{' '}
                   <strong>{getStateBadgeStyle(statusModalTenant.subscription.state).label}</strong>
@@ -1285,75 +1294,189 @@ export function PlatformAdminConsole() {
         )}
       </dialog>
 
-      {/* Native <dialog> for Quick Extend Confirmation (+30 Hr / +1 Thn) */}
-      <dialog
-        ref={quickConfirmDialogRef}
-        aria-labelledby="quick-confirm-title"
-        onClose={() => setQuickConfirmState(null)}
-        className="m-auto w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
-      >
-        {quickConfirmState && (
-          <div className="space-y-4">
-            <h2 id="quick-confirm-title" className="text-base font-semibold">
-              Konfirmasi Perpanjangan Langganan
-            </h2>
-            <p className="text-xs text-[var(--on-surface-variant)] leading-relaxed">
-              Perpanjang masa aktif <strong>{quickConfirmState.tenant.name}</strong> sebesar{' '}
-              <strong>{quickConfirmState.label}</strong>?
-            </p>
-            <div className="rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 text-xs space-y-1 tabular-nums">
+      {/* Confirmation Dialogs */}
+      <ConfirmDialog
+        id="platform-quick-extend-confirm-dialog"
+        open={Boolean(quickConfirmState)}
+        title="Konfirmasi Perpanjangan Langganan"
+        description={
+          quickConfirmState
+            ? `Perpanjang masa aktif ${quickConfirmState.tenant.name} sebesar ${quickConfirmState.label}?`
+            : ''
+        }
+        details={
+          quickConfirmState && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 tabular-nums text-on-surface">
               <div>
                 Sebelum: <strong>{formatDateId(quickConfirmState.tenant.subscription.expires_at)}</strong>
               </div>
               <div>
                 Sesudah:{' '}
-                <strong className="text-[var(--success)]">
-                  {formatDateId(computePreviewExpiry(quickConfirmState.tenant, quickConfirmState.days).toISOString())}
+                <strong className="text-success">
+                  {formatDateId(
+                    computePreviewExpiry(quickConfirmState.tenant, quickConfirmState.days).toISOString()
+                  )}
                 </strong>
               </div>
             </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setQuickConfirmState(null)}
-                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={busyTenantId === quickConfirmState.tenant.id}
-                onClick={async () => {
-                  const ok = await patchTenant(
-                    quickConfirmState.tenant,
-                    { extend_days: quickConfirmState.days },
-                    `Masa aktif diperpanjang ${quickConfirmState.label}.`
-                  );
-                  if (ok) setQuickConfirmState(null);
-                }}
-                className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
-              >
-                Ya, Perpanjang
-              </button>
+          )
+        }
+        confirmLabel="Ya, Perpanjang"
+        busy={Boolean(quickConfirmState && busyTenantId === quickConfirmState.tenant.id)}
+        onConfirm={async () => {
+          if (!quickConfirmState) return;
+          const ok = await patchTenant(
+            quickConfirmState.tenant,
+            { extend_days: quickConfirmState.days },
+            `Masa aktif diperpanjang ${quickConfirmState.label}.`
+          );
+          if (ok) setQuickConfirmState(null);
+        }}
+        onCancel={() => setQuickConfirmState(null)}
+      />
+
+      <ConfirmDialog
+        id="platform-plan-change-confirm-dialog"
+        open={Boolean(pendingPlanChange)}
+        title="Konfirmasi Perubahan Paket Tenant"
+        description={
+          pendingPlanChange
+            ? `Ubah paket langganan untuk ${pendingPlanChange.tenant.name} dari ${getPlanLimits(pendingPlanChange.tenant.plan_tier).label} ke ${getPlanLimits(pendingPlanChange.nextPlan).label}?`
+            : ''
+        }
+        details={
+          pendingPlanChange && (() => {
+            const prevLimits = getPlanLimits(pendingPlanChange.tenant.plan_tier);
+            const nextLimits = getPlanLimits(pendingPlanChange.nextPlan);
+            return (
+              <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1.5 tabular-nums text-on-surface">
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Paket</span>
+                  <strong>{prevLimits.label} → {nextLimits.label}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Kuota Cabang</span>
+                  <strong>
+                    {pendingPlanChange.tenant.outlet_count} dipakai ({prevLimits.maxOutlets} → {nextLimits.maxOutlets})
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Kuota Staf</span>
+                  <strong>
+                    {pendingPlanChange.tenant.staff_count} dipakai ({prevLimits.maxStaff} → {nextLimits.maxStaff})
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-on-surface-variant">Harga / bln</span>
+                  <strong>{formatIdr(prevLimits.priceMonthlyIdr)} → {formatIdr(nextLimits.priceMonthlyIdr)}</strong>
+                </div>
+              </div>
+            );
+          })()
+        }
+        confirmLabel="Ya, Ubah Paket"
+        busy={Boolean(pendingPlanChange && busyTenantId === pendingPlanChange.tenant.id)}
+        onConfirm={async () => {
+          if (!pendingPlanChange) return;
+          const nextLabel = getPlanLimits(pendingPlanChange.nextPlan).label;
+          const ok = await patchTenant(
+            pendingPlanChange.tenant,
+            { plan_tier: pendingPlanChange.nextPlan },
+            `Paket diubah ke ${nextLabel.toUpperCase()}.`
+          );
+          if (ok) setPendingPlanChange(null);
+        }}
+        onCancel={() => setPendingPlanChange(null)}
+      />
+
+      <ConfirmDialog
+        id="platform-reset-password-confirm-dialog"
+        open={Boolean(pendingResetTenant)}
+        title="Buat Link Reset Password Owner?"
+        description={
+          pendingResetTenant
+            ? `Tautan reset password baru akan diterbitkan untuk owner toko ${pendingResetTenant.name}. Tautan reset sebelumnya (jika masih aktif) otomatis dibatalkan.`
+            : ''
+        }
+        confirmLabel="Terbitkan Link Reset"
+        tone="danger"
+        busy={Boolean(pendingResetTenant && busyTenantId === pendingResetTenant.id)}
+        onConfirm={async () => {
+          if (!pendingResetTenant) return;
+          const target = pendingResetTenant;
+          setPendingResetTenant(null);
+          await handleGenerateResetLink(target);
+        }}
+        onCancel={() => setPendingResetTenant(null)}
+      />
+
+      <ConfirmDialog
+        id="platform-undo-confirm-dialog"
+        open={Boolean(pendingUndo)}
+        title="Pulihkan Snapshot Sebelumnya?"
+        description={
+          pendingUndo
+            ? `Batalkan perubahan terakhir pada ${pendingUndo.tenantName} dan kembalikan status, paket, serta masa aktif ke snapshot sebelumnya?`
+            : ''
+        }
+        details={
+          pendingUndo && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 tabular-nums text-on-surface">
+              <div>Status: <strong>{pendingUndo.snapshot.status}</strong></div>
+              <div>Paket: <strong>{getPlanLimits(pendingUndo.snapshot.plan_tier).label}</strong></div>
+              <div>
+                Berakhir:{' '}
+                <strong>
+                  {formatDateId(pendingUndo.snapshot.subscription_ends_at || pendingUndo.snapshot.trial_ends_at)}
+                </strong>
+              </div>
+              <div>Masa tenggang: <strong>{pendingUndo.snapshot.grace_days} hari</strong></div>
             </div>
-          </div>
-        )}
-      </dialog>
+          )
+        }
+        confirmLabel="Ya, Pulihkan"
+        busy={Boolean(pendingUndo && busyTenantId === pendingUndo.tenantId)}
+        onConfirm={async () => {
+          if (!pendingUndo) return;
+          const target = pendingUndo;
+          setPendingUndo(null);
+          await handleUndoLast(target);
+        }}
+        onCancel={() => setPendingUndo(null)}
+      />
+
+      <ConfirmDialog
+        id="platform-logout-confirm-dialog"
+        open={confirmLogoutOpen}
+        title="Keluar dari Platform Admin?"
+        description="Sesi konsol admin platform Anda akan dicabut dan Anda harus memasukkan kunci rahasia kembali untuk masuk."
+        confirmLabel="Keluar"
+        tone="danger"
+        busy={loggingOut}
+        onConfirm={handleLogout}
+        onCancel={() => setConfirmLogoutOpen(false)}
+      />
 
       {/* Native <dialog> for Duration Adjustment / Reduction / Manual Expiry Date */}
       <dialog
         ref={durationDialogRef}
         aria-labelledby="duration-dialog-title"
-        onClose={() => setDurationModalTenant(null)}
-        className="m-auto w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60"
+        onClose={() => {
+          if (durationModalTenant && busyTenantId === durationModalTenant.id) return;
+          setDurationModalTenant(null);
+        }}
+        {...({
+          closedby: durationModalTenant && busyTenantId === durationModalTenant.id ? 'none' : 'any',
+        } as Record<string, string>)}
+        className="m-auto w-full max-w-md rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60 backdrop:overflow-hidden backdrop:overscroll-contain"
       >
         {durationModalTenant && (
           <form onSubmit={handleSubmitDuration} className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 id="duration-dialog-title" className="text-base font-semibold">
+                <h1 id="duration-dialog-title" className="text-base font-semibold">
                   Atur / Koreksi Masa Langganan
-                </h2>
+                </h1>
                 <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
                   {durationModalTenant.name} · Saat ini:{' '}
                   {formatDateId(durationModalTenant.subscription.expires_at)}
@@ -1504,16 +1627,17 @@ export function PlatformAdminConsole() {
         onClose={() => {
           if (!deletingTenant) setDeleteModalTenant(null);
         }}
-        className="m-auto w-full max-w-md rounded-xl border border-[var(--error)]/50 bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/70"
+        {...({ closedby: deletingTenant ? 'none' : 'any' } as Record<string, string>)}
+        className="m-auto w-full max-w-md rounded-xl border border-[var(--error)]/50 bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/70 backdrop:overflow-hidden backdrop:overscroll-contain"
       >
         {deleteModalTenant && (
           <form onSubmit={handleDeleteTenantPermanent} className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2 text-[var(--error)]">
                 <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
-                <h2 id="delete-tenant-title" className="text-base font-semibold">
+                <h1 id="delete-tenant-title" className="text-base font-semibold">
                   Hapus Toko Permanen
-                </h2>
+                </h1>
               </div>
               <button
                 type="button"
