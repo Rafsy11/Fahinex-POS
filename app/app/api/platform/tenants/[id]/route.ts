@@ -22,8 +22,8 @@ const updateTenantSchema = z
     status: z.enum(['active', 'trial', 'suspended', 'archived']).optional(),
     extend_days: z.number().int().min(MIN_EXTEND_DAYS).max(MAX_EXTEND_DAYS).optional(),
     adjust_days: z.number().int().min(MIN_ADJUST_DAYS).max(MAX_ADJUST_DAYS).optional(),
-    subscription_ends_at: z.string().datetime().nullable().optional(),
-    trial_ends_at: z.string().datetime().nullable().optional(),
+    subscription_ends_at: z.string().datetime({ offset: true }).nullable().optional(),
+    trial_ends_at: z.string().datetime({ offset: true }).nullable().optional(),
     grace_days: z.number().int().min(MIN_GRACE_DAYS).max(MAX_GRACE_DAYS).optional(),
     billing_note: z.string().max(MAX_BILLING_NOTE_LENGTH).optional(),
   })
@@ -137,12 +137,34 @@ export async function PATCH(
     };
 
     const now = new Date();
+    const isArchived = existing.status === 'archived';
+    const isTransitioningOutOfArchived =
+      input.status !== undefined && input.status !== 'archived';
+    if (
+      isArchived &&
+      !isTransitioningOutOfArchived &&
+      (input.extend_days !== undefined || input.adjust_days !== undefined)
+    ) {
+      await client.query('ROLLBACK');
+      return NextResponse.json(
+        {
+          error: {
+            code: 'archived_tenant_must_reactivate',
+            message: 'Aktifkan tenant terlebih dahulu sebelum memperpanjang masa aktif.',
+          },
+        },
+        { status: 409 }
+      );
+    }
+
     const nextPlanTier = input.plan_tier ?? String(existing.plan_tier);
     const nextGraceDays = input.grace_days ?? Number(existing.grace_days ?? 3);
     const nextBillingNote = input.billing_note !== undefined ? input.billing_note.trim() : String(existing.billing_note ?? '');
 
     let nextTrialEndsAt = toIsoOrNull(existing.trial_ends_at);
     let nextSubscriptionEndsAt = toIsoOrNull(existing.subscription_ends_at);
+    const isTrialWithoutPaidSub =
+      existing.status === 'trial' && existing.subscription_ends_at === null;
 
     if (input.trial_ends_at !== undefined) {
       nextTrialEndsAt = input.trial_ends_at;
@@ -150,13 +172,21 @@ export async function PATCH(
 
     if (input.subscription_ends_at !== undefined) {
       nextSubscriptionEndsAt = input.subscription_ends_at;
+    } else if (isTrialWithoutPaidSub && input.trial_ends_at !== undefined) {
+      nextSubscriptionEndsAt = null;
     } else if (input.adjust_days !== undefined && input.adjust_days !== 0) {
-      const currentExpiryMs =
-        parseTimestampMs(existing.subscription_ends_at) ??
-        parseTimestampMs(existing.trial_ends_at) ??
-        now.getTime();
-      const baseMs = input.adjust_days > 0 ? Math.max(now.getTime(), currentExpiryMs) : currentExpiryMs;
-      nextSubscriptionEndsAt = new Date(baseMs + input.adjust_days * MS_PER_DAY).toISOString();
+      if (isTrialWithoutPaidSub && input.adjust_days < 0) {
+        const currentTrialMs = parseTimestampMs(existing.trial_ends_at) ?? now.getTime();
+        nextTrialEndsAt = new Date(currentTrialMs + input.adjust_days * MS_PER_DAY).toISOString();
+        nextSubscriptionEndsAt = null;
+      } else {
+        const currentExpiryMs =
+          parseTimestampMs(existing.subscription_ends_at) ??
+          parseTimestampMs(existing.trial_ends_at) ??
+          now.getTime();
+        const baseMs = input.adjust_days > 0 ? Math.max(now.getTime(), currentExpiryMs) : currentExpiryMs;
+        nextSubscriptionEndsAt = new Date(baseMs + input.adjust_days * MS_PER_DAY).toISOString();
+      }
     } else if (input.extend_days !== undefined) {
       const currentExpiryMs =
         parseTimestampMs(existing.subscription_ends_at) ??
@@ -332,15 +362,22 @@ export async function DELETE(
     );
   }
 
-  let body: { confirmSlug?: unknown } = {};
+  let rawBody: unknown;
   try {
-    body = (await req.json()) as { confirmSlug?: unknown };
+    rawBody = await req.json();
   } catch {
     return NextResponse.json(
       { error: { code: 'invalid_json', message: 'Body konfirmasi harus berupa JSON valid.' } },
       { status: 400 }
     );
   }
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json(
+      { error: { code: 'invalid_json', message: 'Body konfirmasi harus berupa objek JSON valid.' } },
+      { status: 400 }
+    );
+  }
+  const body = rawBody as { confirmSlug?: unknown };
   const confirmSlug = typeof body.confirmSlug === 'string' ? body.confirmSlug.trim() : '';
 
   const client = await db.connect();
@@ -397,22 +434,34 @@ export async function DELETE(
 
     let deletedUsers = 0;
     if (candidateUserIds.length > 0) {
+      // Exclude users still referenced by NOT NULL foreign keys so cleanup never aborts the tx
       const orphansRes = await client.query<{ id: string }>(
         `SELECT u.id
          FROM core.users u
          WHERE u.id = ANY($1::uuid[])
            AND NOT EXISTS (
              SELECT 1 FROM core.tenant_memberships m WHERE m.user_id = u.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM warung.sales s WHERE s.cashier_id = u.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM warung.cashier_sessions cs WHERE cs.cashier_id = u.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM agent.transactions at WHERE at.operator_id = u.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM core.sessions sess WHERE sess.user_id = u.id
            )`,
         [candidateUserIds]
       );
       const orphanIds = orphansRes.rows.map(r => r.id);
       if (orphanIds.length > 0) {
         await client.query('UPDATE core.audit_logs SET user_id = NULL WHERE user_id = ANY($1::uuid[])', [orphanIds]);
-        await client.query('UPDATE warung.sales SET cashier_id = NULL WHERE cashier_id = ANY($1::uuid[])', [orphanIds]).catch(() => {});
-        await client.query('UPDATE warung.cashier_sessions SET cashier_id = NULL WHERE cashier_id = ANY($1::uuid[])', [orphanIds]).catch(() => {});
-        await client.query('UPDATE warung.stock_movements SET created_by = NULL WHERE created_by = ANY($1::uuid[])', [orphanIds]).catch(() => {});
-        await client.query('UPDATE warung.debt_ledger SET created_by = NULL WHERE created_by = ANY($1::uuid[])', [orphanIds]).catch(() => {});
+        await client.query('UPDATE warung.stock_movements SET created_by = NULL WHERE created_by = ANY($1::uuid[])', [orphanIds]);
+        await client.query('UPDATE warung.debt_ledger SET created_by = NULL WHERE created_by = ANY($1::uuid[])', [orphanIds]);
+        await client.query('UPDATE agent.daily_closing SET closed_by = NULL WHERE closed_by = ANY($1::uuid[])', [orphanIds]);
         const delUsers = await client.query('DELETE FROM core.users WHERE id = ANY($1::uuid[])', [orphanIds]);
         deletedUsers = delUsers.rowCount ?? 0;
       }

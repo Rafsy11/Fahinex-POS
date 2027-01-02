@@ -231,13 +231,31 @@ export function PlatformAdminConsole() {
 
   const [statusModalTenant, setStatusModalTenant] = useState<PlatformTenantRow | null>(null);
   const [selectedStatus, setSelectedStatus] = useState<PlatformTenantRow['status']>('active');
+  const [extendOnReactivate, setExtendOnReactivate] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusModalOpenedAtMs, setStatusModalOpenedAtMs] = useState(0);
   const statusDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const [durationModalTenant, setDurationModalTenant] = useState<PlatformTenantRow | null>(null);
   const [adjustDaysInput, setAdjustDaysInput] = useState('30');
   const [manualExpiryDate, setManualExpiryDate] = useState('');
   const [durationMode, setDurationMode] = useState<'days' | 'date'>('days');
+  const [convertTrialToActive, setConvertTrialToActive] = useState(false);
   const [durationWarning, setDurationWarning] = useState<string | null>(null);
+  const [pendingDurationConfirm, setPendingDurationConfirm] = useState<{
+    tenant: PlatformTenantRow;
+    patch: {
+      adjust_days?: number;
+      trial_ends_at?: string;
+      subscription_ends_at?: string;
+      status?: PlatformTenantRow['status'];
+    };
+    successLabel: string;
+    summary: string;
+    beforeLabel: string;
+    afterLabel: string;
+    isReduction: boolean;
+  } | null>(null);
   const durationDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const [quickConfirmState, setQuickConfirmState] = useState<{
@@ -256,6 +274,7 @@ export function PlatformAdminConsole() {
 
   const [deleteModalTenant, setDeleteModalTenant] = useState<PlatformTenantRow | null>(null);
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingTenant, setDeletingTenant] = useState(false);
   const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
 
@@ -472,8 +491,9 @@ export function PlatformAdminConsole() {
       grace_days?: number;
     },
     successLabel: string,
-    allowUndo = true
-  ): Promise<boolean> {
+    allowUndo = true,
+    options?: { suppressErrorBanner?: boolean }
+  ): Promise<{ ok: boolean; error?: string }> {
     setBusyTenantId(tenant.id);
     setBanner(null);
     try {
@@ -484,7 +504,7 @@ export function PlatformAdminConsole() {
       });
       if (res.status === 401) {
         setAuthState('unauthenticated');
-        return false;
+        return { ok: false, error: 'Sesi platform admin berakhir.' };
       }
       const data = (await res.json()) as {
         previous_snapshot?: PreviousTenantSnapshot;
@@ -506,13 +526,16 @@ export function PlatformAdminConsole() {
             : undefined,
       });
       await loadTenants();
-      return true;
+      return { ok: true };
     } catch (err) {
-      setBanner({
-        tone: 'error',
-        message: err instanceof Error ? err.message : 'Pembaruan tenant gagal.',
-      });
-      return false;
+      const message = err instanceof Error ? err.message : 'Pembaruan tenant gagal.';
+      if (!options?.suppressErrorBanner) {
+        setBanner({
+          tone: 'error',
+          message,
+        });
+      }
+      return { ok: false, error: message };
     } finally {
       setBusyTenantId(null);
     }
@@ -560,13 +583,11 @@ export function PlatformAdminConsole() {
     e.preventDefault();
     if (!deleteModalTenant) return;
     if (deleteConfirmSlug.trim() !== deleteModalTenant.slug) {
-      setBanner({
-        tone: 'error',
-        message: `Ketik slug "${deleteModalTenant.slug}" secara persis untuk menghapus permanen.`,
-      });
+      setDeleteError(`Ketik slug "${deleteModalTenant.slug}" secara persis untuk menghapus permanen.`);
       return;
     }
     setDeletingTenant(true);
+    setDeleteError(null);
     setBanner(null);
     try {
       const res = await fetch(`/api/platform/tenants/${deleteModalTenant.id}`, {
@@ -585,16 +606,14 @@ export function PlatformAdminConsole() {
       const deletedName = deleteModalTenant.name;
       setDeleteModalTenant(null);
       setDeleteConfirmSlug('');
+      setDeleteError(null);
       setBanner({
         tone: 'success',
         message: `Toko "${deletedName}" beserta seluruh datanya telah dihapus permanen.`,
       });
       await loadTenants();
     } catch (err) {
-      setBanner({
-        tone: 'error',
-        message: err instanceof Error ? err.message : 'Gagal menghapus tenant secara permanen.',
-      });
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus tenant secara permanen.');
     } finally {
       setDeletingTenant(false);
     }
@@ -607,12 +626,17 @@ export function PlatformAdminConsole() {
     setManualExpiryDate(
       toDateInputValue(tenant.subscription_ends_at || tenant.trial_ends_at)
     );
+    setConvertTrialToActive(false);
     setDurationWarning(null);
   }
 
-  async function handleSubmitDuration(e: React.FormEvent<HTMLFormElement>) {
+  function handleSubmitDuration(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!durationModalTenant) return;
+    const beforeLabel = formatDateId(durationModalTenant.subscription.expires_at);
+    const isTrialNoPaidSub =
+      durationModalTenant.status === 'trial' && !durationModalTenant.subscription_ends_at;
+
     if (durationMode === 'days') {
       const parsed = Number(adjustDaysInput);
       if (!Number.isInteger(parsed) || parsed === 0 || parsed < MIN_ADJUST_DAYS || parsed > MAX_ADJUST_DAYS) {
@@ -621,26 +645,64 @@ export function PlatformAdminConsole() {
         );
         return;
       }
-      const ok = await patchTenant(
-        durationModalTenant,
-        { adjust_days: parsed },
-        parsed > 0
-          ? `Masa aktif ditambah +${parsed} hari.`
-          : `Masa aktif dikurangi ${parsed} hari.`
-      );
-      if (ok) setDurationModalTenant(null);
+      const afterDate = computePreviewExpiry(durationModalTenant, parsed);
+      setDurationWarning(null);
+      setPendingDurationConfirm({
+        tenant: durationModalTenant,
+        patch: { adjust_days: parsed },
+        successLabel:
+          parsed > 0
+            ? `Masa aktif ditambah +${parsed} hari.`
+            : `Masa aktif dikurangi ${parsed} hari.`,
+        summary:
+          parsed > 0
+            ? `Tambahkan +${parsed} hari ke masa aktif ${durationModalTenant.name}?`
+            : `Kurangi masa aktif ${durationModalTenant.name} sebesar ${Math.abs(parsed)} hari?`,
+        beforeLabel,
+        afterLabel: formatDateId(afterDate.toISOString()),
+        isReduction: parsed < 0,
+      });
     } else {
       if (!manualExpiryDate) {
         setDurationWarning('Pilih tanggal berakhir masa aktif.');
         return;
       }
-      const isoEnd = new Date(`${manualExpiryDate}T23:59:59.000Z`).toISOString();
-      const ok = await patchTenant(
-        durationModalTenant,
-        { subscription_ends_at: isoEnd },
-        `Tanggal masa aktif diatur ke ${formatDateId(isoEnd)}.`
-      );
-      if (ok) setDurationModalTenant(null);
+      const isoEnd = `${manualExpiryDate}T23:59:59+07:00`;
+      const targetMs = new Date(isoEnd).getTime();
+      if (Number.isNaN(targetMs)) {
+        setDurationWarning('Format tanggal berakhir tidak valid.');
+        return;
+      }
+      const currentExpiryMs = durationModalTenant.subscription.expires_at
+        ? new Date(durationModalTenant.subscription.expires_at).getTime()
+        : NaN;
+      const isReduction = Number.isFinite(currentExpiryMs) && targetMs < currentExpiryMs;
+      const patch =
+        isTrialNoPaidSub && !convertTrialToActive
+          ? { trial_ends_at: isoEnd }
+          : isTrialNoPaidSub && convertTrialToActive
+            ? { status: 'active' as const, subscription_ends_at: isoEnd }
+            : { subscription_ends_at: isoEnd };
+      const afterLabel = formatDateId(isoEnd);
+      const summary =
+        isTrialNoPaidSub && convertTrialToActive
+          ? `Konversi ${durationModalTenant.name} ke Aktif Berbayar hingga ${afterLabel} (23:59 WIB)?`
+          : isTrialNoPaidSub
+            ? `Atur tanggal berakhir trial ${durationModalTenant.name} ke ${afterLabel} (23:59 WIB)?`
+            : `Atur tanggal berakhir masa aktif ${durationModalTenant.name} ke ${afterLabel} (23:59 WIB)?`;
+      setDurationWarning(null);
+      setPendingDurationConfirm({
+        tenant: durationModalTenant,
+        patch,
+        successLabel:
+          isTrialNoPaidSub && convertTrialToActive
+            ? `Dikonversi ke Aktif Berbayar hingga ${afterLabel}.`
+            : `Tanggal masa aktif diatur ke ${afterLabel}.`,
+        summary,
+        beforeLabel,
+        afterLabel,
+        isReduction,
+      });
     }
   }
 
@@ -1040,21 +1102,31 @@ export function PlatformAdminConsole() {
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || tenant.status === 'archived'}
+                            title={
+                              tenant.status === 'archived'
+                                ? 'Aktifkan akun terlebih dahulu sebelum memperpanjang durasi.'
+                                : undefined
+                            }
                             onClick={() =>
                               setQuickConfirmState({ tenant, days: 30, label: '+30 hari' })
                             }
-                            className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
+                            className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
                             +30 Hr
                           </button>
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || tenant.status === 'archived'}
+                            title={
+                              tenant.status === 'archived'
+                                ? 'Aktifkan akun terlebih dahulu sebelum memperpanjang durasi.'
+                                : undefined
+                            }
                             onClick={() =>
                               setQuickConfirmState({ tenant, days: 365, label: '+1 tahun' })
                             }
-                            className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
+                            className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
                             +1 Thn
                           </button>
@@ -1073,6 +1145,9 @@ export function PlatformAdminConsole() {
                             onClick={() => {
                               setStatusModalTenant(tenant);
                               setSelectedStatus(tenant.status);
+                              setExtendOnReactivate(false);
+                              setStatusError(null);
+                              setStatusModalOpenedAtMs(Date.now());
                             }}
                             className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-2.5 py-1 text-xs font-medium hover:border-[var(--primary)] hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
                           >
@@ -1098,6 +1173,7 @@ export function PlatformAdminConsole() {
                             onClick={() => {
                               setDeleteModalTenant(tenant);
                               setDeleteConfirmSlug('');
+                              setDeleteError(null);
                             }}
                             className="inline-flex items-center gap-1 rounded-md border border-[var(--error)]/40 px-2.5 py-1 text-xs font-medium text-[var(--error)] hover:bg-[var(--error-container)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                           >
@@ -1203,95 +1279,180 @@ export function PlatformAdminConsole() {
         onClose={() => {
           if (statusModalTenant && busyTenantId === statusModalTenant.id) return;
           setStatusModalTenant(null);
+          setExtendOnReactivate(false);
+          setStatusError(null);
         }}
         {...({
           closedby: statusModalTenant && busyTenantId === statusModalTenant.id ? 'none' : 'any',
         } as Record<string, string>)}
         className="m-auto w-full max-w-lg rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/60 backdrop:overflow-hidden backdrop:overscroll-contain"
       >
-        {statusModalTenant && (
-          <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h1 id="status-dialog-title" className="text-lg font-semibold">
-                  Ubah Status Akun
-                </h1>
-                <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
-                  {statusModalTenant.name} · Status saat ini:{' '}
-                  <strong>{getStateBadgeStyle(statusModalTenant.subscription.state).label}</strong>
-                </p>
+        {statusModalTenant && (() => {
+          const isExpiredOrGraceTrial =
+            statusModalTenant.status === 'trial' &&
+            (statusModalTenant.subscription.state === 'expired' ||
+              statusModalTenant.subscription.state === 'grace');
+          const canApplyStatus =
+            selectedStatus !== statusModalTenant.status ||
+            (selectedStatus === 'trial' && isExpiredOrGraceTrial);
+          const currentExpiryMs = statusModalTenant.subscription.expires_at
+            ? new Date(statusModalTenant.subscription.expires_at).getTime()
+            : NaN;
+          const isExpiryInPast =
+            Number.isFinite(currentExpiryMs) && currentExpiryMs <= statusModalOpenedAtMs;
+          const showExpiredReactivateWarning =
+            selectedStatus === 'active' &&
+            (isExpiryInPast || statusModalTenant.subscription.state === 'expired');
+
+          return (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h1 id="status-dialog-title" className="text-lg font-semibold">
+                    Ubah Status Akun
+                  </h1>
+                  <p className="text-xs text-[var(--on-surface-variant)] mt-0.5">
+                    {statusModalTenant.name} · Status saat ini:{' '}
+                    <strong>{getStateBadgeStyle(statusModalTenant.subscription.state).label}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Tutup dialog ubah status"
+                  onClick={() => {
+                    setStatusModalTenant(null);
+                    setExtendOnReactivate(false);
+                    setStatusError(null);
+                  }}
+                  className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label="Tutup dialog ubah status"
-                onClick={() => setStatusModalTenant(null)}
-                className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Pilih status akun baru">
-              {TENANT_STATUS_CARDS.map(card => {
-                const isSelected = selectedStatus === card.value;
-                return (
-                  <label
-                    key={card.value}
-                    className={`flex flex-col gap-1 rounded-lg border p-3 cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'border-[var(--primary)] bg-[var(--primary-container)]/40'
-                        : 'border-[var(--outline-variant)] bg-[var(--surface-container-low)] hover:border-[var(--outline)]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 text-xs font-semibold">
-                      <input
-                        type="radio"
-                        name="tenant_status_choice"
-                        value={card.value}
-                        checked={isSelected}
-                        onChange={() => setSelectedStatus(card.value)}
-                        className="accent-[var(--primary)]"
-                      />
-                      {card.label}
-                    </span>
-                    <span className="text-[11px] text-[var(--on-surface-variant)] leading-snug">
-                      {card.description}
-                    </span>
-                    <span className="text-[10px] text-[var(--warning)] leading-snug mt-0.5">
-                      {card.impact}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setStatusModalTenant(null)}
-                className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={busyTenantId === statusModalTenant.id || selectedStatus === statusModalTenant.status}
-                onClick={async () => {
-                  const chosen = TENANT_STATUS_CARDS.find(c => c.value === selectedStatus);
-                  const ok = await patchTenant(
-                    statusModalTenant,
-                    { status: selectedStatus },
-                    `Status diubah ke ${chosen?.label ?? selectedStatus}.`
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Pilih status akun baru">
+                {TENANT_STATUS_CARDS.map(card => {
+                  const isSelected = selectedStatus === card.value;
+                  return (
+                    <label
+                      key={card.value}
+                      className={`flex flex-col gap-1 rounded-lg border p-3 cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'border-[var(--primary)] bg-[var(--primary-container)]/40'
+                          : 'border-[var(--outline-variant)] bg-[var(--surface-container-low)] hover:border-[var(--outline)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 text-xs font-semibold">
+                        <input
+                          type="radio"
+                          name="tenant_status_choice"
+                          value={card.value}
+                          checked={isSelected}
+                          onChange={() => {
+                            setSelectedStatus(card.value);
+                            setExtendOnReactivate(false);
+                            setStatusError(null);
+                          }}
+                          className="accent-[var(--primary)]"
+                        />
+                        {card.label}
+                      </span>
+                      <span className="text-[11px] text-[var(--on-surface-variant)] leading-snug">
+                        {card.description}
+                      </span>
+                      <span className="text-[10px] text-[var(--warning)] leading-snug mt-0.5">
+                        {card.impact}
+                      </span>
+                    </label>
                   );
-                  if (ok) setStatusModalTenant(null);
-                }}
-                className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
-              >
-                Terapkan Status
-              </button>
+                })}
+              </div>
+
+              {showExpiredReactivateWarning && (
+                <div
+                  role="note"
+                  className="space-y-2 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-container)] px-3 py-2.5 text-xs text-[var(--on-warning-container)]"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <p className="leading-snug">
+                      Masa aktif tenant ini sudah lewat ({formatDateId(statusModalTenant.subscription.expires_at)}).
+                      Mengubah status ke Aktif saja tidak memperpanjang durasi; perpanjang masa aktif agar kasir tidak kembali terkunci.
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extendOnReactivate}
+                      onChange={e => setExtendOnReactivate(e.target.checked)}
+                      className="accent-[var(--primary)]"
+                    />
+                    Sekaligus perpanjang +30 hari
+                  </label>
+                </div>
+              )}
+
+              {statusError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-[var(--error)]/40 bg-[var(--error-container)] px-3 py-2 text-xs text-[var(--on-error-container)]"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{statusError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusModalTenant(null);
+                    setExtendOnReactivate(false);
+                    setStatusError(null);
+                  }}
+                  className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={busyTenantId === statusModalTenant.id || !canApplyStatus}
+                  onClick={async () => {
+                    setStatusError(null);
+                    const chosen = TENANT_STATUS_CARDS.find(c => c.value === selectedStatus);
+                    const shouldExtend =
+                      selectedStatus === 'active' &&
+                      showExpiredReactivateWarning &&
+                      extendOnReactivate;
+                    const patch = shouldExtend
+                      ? { status: 'active' as const, extend_days: 30 }
+                      : { status: selectedStatus };
+                    const successLabel = shouldExtend
+                      ? 'Status diubah ke Aktif dan masa aktif diperpanjang +30 hari.'
+                      : `Status diubah ke ${chosen?.label ?? selectedStatus}.`;
+                    const result = await patchTenant(
+                      statusModalTenant,
+                      patch,
+                      successLabel,
+                      true,
+                      { suppressErrorBanner: true }
+                    );
+                    if (result.ok) {
+                      setStatusModalTenant(null);
+                      setExtendOnReactivate(false);
+                      setStatusError(null);
+                    } else if (result.error) {
+                      setStatusError(result.error);
+                    }
+                  }}
+                  className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--on-primary)] hover:bg-[var(--primary-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  Terapkan Status
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </dialog>
 
       {/* Confirmation Dialogs */}
@@ -1325,12 +1486,12 @@ export function PlatformAdminConsole() {
         busy={Boolean(quickConfirmState && busyTenantId === quickConfirmState.tenant.id)}
         onConfirm={async () => {
           if (!quickConfirmState) return;
-          const ok = await patchTenant(
+          const result = await patchTenant(
             quickConfirmState.tenant,
             { extend_days: quickConfirmState.days },
             `Masa aktif diperpanjang ${quickConfirmState.label}.`
           );
-          if (ok) setQuickConfirmState(null);
+          if (result.ok) setQuickConfirmState(null);
         }}
         onCancel={() => setQuickConfirmState(null)}
       />
@@ -1379,12 +1540,12 @@ export function PlatformAdminConsole() {
         onConfirm={async () => {
           if (!pendingPlanChange) return;
           const nextLabel = getPlanLimits(pendingPlanChange.nextPlan).label;
-          const ok = await patchTenant(
+          const result = await patchTenant(
             pendingPlanChange.tenant,
             { plan_tier: pendingPlanChange.nextPlan },
             `Paket diubah ke ${nextLabel.toUpperCase()}.`
           );
-          if (ok) setPendingPlanChange(null);
+          if (result.ok) setPendingPlanChange(null);
         }}
         onCancel={() => setPendingPlanChange(null)}
       />
@@ -1464,6 +1625,8 @@ export function PlatformAdminConsole() {
         onClose={() => {
           if (durationModalTenant && busyTenantId === durationModalTenant.id) return;
           setDurationModalTenant(null);
+          setConvertTrialToActive(false);
+          setDurationWarning(null);
         }}
         {...({
           closedby: durationModalTenant && busyTenantId === durationModalTenant.id ? 'none' : 'any',
@@ -1485,7 +1648,11 @@ export function PlatformAdminConsole() {
               <button
                 type="button"
                 aria-label="Tutup dialog atur durasi"
-                onClick={() => setDurationModalTenant(null)}
+                onClick={() => {
+                  setDurationModalTenant(null);
+                  setConvertTrialToActive(false);
+                  setDurationWarning(null);
+                }}
                 className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -1577,33 +1744,54 @@ export function PlatformAdminConsole() {
                 )}
               </div>
             ) : (
-              <div className="space-y-1">
-                <label htmlFor="manual-expiry-date" className="block text-xs font-medium">
-                  Tanggal Berakhir Masa Aktif (UTC)
-                </label>
-                <input
-                  id="manual-expiry-date"
-                  type="date"
-                  value={manualExpiryDate}
-                  onChange={e => {
-                    setManualExpiryDate(e.target.value);
-                    setDurationWarning(null);
-                  }}
-                  className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-sm"
-                />
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label htmlFor="manual-expiry-date" className="block text-xs font-medium">
+                    Tanggal Berakhir Masa Aktif (WIB)
+                  </label>
+                  <input
+                    id="manual-expiry-date"
+                    type="date"
+                    value={manualExpiryDate}
+                    onChange={e => {
+                      setManualExpiryDate(e.target.value);
+                      setDurationWarning(null);
+                    }}
+                    className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-sm"
+                  />
+                </div>
+                {durationModalTenant.status === 'trial' && !durationModalTenant.subscription_ends_at && (
+                  <label className="flex items-center gap-2 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 text-xs font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={convertTrialToActive}
+                      onChange={e => setConvertTrialToActive(e.target.checked)}
+                      className="accent-[var(--primary)]"
+                    />
+                    Konversi ke Aktif Berbayar
+                  </label>
+                )}
               </div>
             )}
 
             {durationWarning && (
-              <p role="alert" className="text-xs text-[var(--error)]">
-                {durationWarning}
-              </p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-[var(--error)]/40 bg-[var(--error-container)] px-3 py-2 text-xs text-[var(--on-error-container)]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{durationWarning}</span>
+              </div>
             )}
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setDurationModalTenant(null)}
+                onClick={() => {
+                  setDurationModalTenant(null);
+                  setConvertTrialToActive(false);
+                  setDurationWarning(null);
+                }}
                 className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
               >
                 Batal
@@ -1620,12 +1808,66 @@ export function PlatformAdminConsole() {
         )}
       </dialog>
 
+      <ConfirmDialog
+        id="platform-duration-confirm-dialog"
+        open={Boolean(pendingDurationConfirm)}
+        title={
+          pendingDurationConfirm?.isReduction
+            ? 'Konfirmasi Pengurangan Masa Aktif'
+            : 'Konfirmasi Perubahan Masa Aktif'
+        }
+        description={pendingDurationConfirm?.summary ?? ''}
+        details={
+          pendingDurationConfirm && (
+            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-3 text-xs space-y-1 tabular-nums text-on-surface">
+              <div>
+                Sebelum: <strong>{pendingDurationConfirm.beforeLabel}</strong>
+              </div>
+              <div>
+                Sesudah:{' '}
+                <strong
+                  className={pendingDurationConfirm.isReduction ? 'text-error' : 'text-success'}
+                >
+                  {pendingDurationConfirm.afterLabel}
+                </strong>
+              </div>
+            </div>
+          )
+        }
+        confirmLabel={pendingDurationConfirm?.isReduction ? 'Ya, Kurangi' : 'Ya, Simpan Durasi'}
+        tone={pendingDurationConfirm?.isReduction ? 'danger' : 'primary'}
+        busy={Boolean(pendingDurationConfirm && busyTenantId === pendingDurationConfirm.tenant.id)}
+        onConfirm={async () => {
+          if (!pendingDurationConfirm) return;
+          const target = pendingDurationConfirm;
+          const result = await patchTenant(
+            target.tenant,
+            target.patch,
+            target.successLabel,
+            true,
+            { suppressErrorBanner: true }
+          );
+          setPendingDurationConfirm(null);
+          if (result.ok) {
+            setDurationModalTenant(null);
+            setConvertTrialToActive(false);
+            setDurationWarning(null);
+          } else if (result.error) {
+            setDurationWarning(result.error);
+          }
+        }}
+        onCancel={() => setPendingDurationConfirm(null)}
+      />
+
       {/* Native <dialog> for Permanent Tenant Deletion */}
       <dialog
         ref={deleteDialogRef}
         aria-labelledby="delete-tenant-title"
         onClose={() => {
-          if (!deletingTenant) setDeleteModalTenant(null);
+          if (!deletingTenant) {
+            setDeleteModalTenant(null);
+            setDeleteError(null);
+          }
         }}
         {...({ closedby: deletingTenant ? 'none' : 'any' } as Record<string, string>)}
         className="m-auto w-full max-w-md rounded-xl border border-[var(--error)]/50 bg-[var(--surface-container)] p-6 text-[var(--on-surface)] overscroll-contain backdrop:bg-black/70 backdrop:overflow-hidden backdrop:overscroll-contain"
@@ -1643,7 +1885,10 @@ export function PlatformAdminConsole() {
                 type="button"
                 disabled={deletingTenant}
                 aria-label="Tutup dialog hapus toko"
-                onClick={() => setDeleteModalTenant(null)}
+                onClick={() => {
+                  setDeleteModalTenant(null);
+                  setDeleteError(null);
+                }}
                 className="rounded-md p-1 text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-low)] cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -1670,18 +1915,34 @@ export function PlatformAdminConsole() {
                 type="text"
                 autoComplete="off"
                 value={deleteConfirmSlug}
-                onChange={e => setDeleteConfirmSlug(e.target.value)}
+                onChange={e => {
+                  setDeleteConfirmSlug(e.target.value);
+                  setDeleteError(null);
+                }}
                 placeholder={deleteModalTenant.slug}
                 disabled={deletingTenant}
                 className="w-full rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-2 font-mono text-sm"
               />
             </div>
 
+            {deleteError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-[var(--error)]/40 bg-[var(--error-container)] px-3 py-2 text-xs text-[var(--on-error-container)]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={deletingTenant}
-                onClick={() => setDeleteModalTenant(null)}
+                onClick={() => {
+                  setDeleteModalTenant(null);
+                  setDeleteError(null);
+                }}
                 className="rounded-lg border border-[var(--outline-variant)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-container-low)] cursor-pointer"
               >
                 Batal
@@ -1689,7 +1950,7 @@ export function PlatformAdminConsole() {
               <button
                 type="submit"
                 disabled={deletingTenant || deleteConfirmSlug.trim() !== deleteModalTenant.slug}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--error)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--error)] px-4 py-2 text-xs font-semibold text-[var(--on-error)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 {deletingTenant ? 'Menghapus…' : 'Hapus Permanen'}

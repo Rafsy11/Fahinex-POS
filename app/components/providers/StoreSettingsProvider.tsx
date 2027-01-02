@@ -16,6 +16,7 @@ const PUBLIC_STORE_SETTINGS_ROUTES = new Set([
   '/reset-password',
   '/terms',
   '/privacy',
+  '/platform-admin',
 ]);
 
 interface StoreSettingsContextValue {
