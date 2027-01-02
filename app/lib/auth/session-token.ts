@@ -160,7 +160,8 @@ export function setSessionCookie(
  * clearSessionCookie(res, req);
  */
 export function clearSessionCookie(res: NextResponse, req: Request): void {
-  res.headers.set('Clear-Site-Data', '"cookies", "storage", "cache"');
+  // Omit "cookies" so expiring pos_session never wipes the independent fahinex_platform_admin cookie
+  res.headers.set('Clear-Site-Data', '"storage", "cache"');
   res.cookies.set(getSessionCookieName(), '', {
     httpOnly: true,
     secure: isSecureRequest(req) || process.env.NODE_ENV === 'production',

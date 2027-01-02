@@ -94,7 +94,8 @@ export async function POST(req: NextRequest) {
   }
 
   const res = NextResponse.json({ ok: true });
-  res.headers.set('Clear-Site-Data', '"cookies", "storage", "cache"');
+  // Omit "cookies" so merchant logout only expires pos_session without wiping fahinex_platform_admin
+  res.headers.set('Clear-Site-Data', '"storage", "cache"');
   res.cookies.set(cookieName, '', {
     httpOnly: true,
     secure: isHttps || process.env.NODE_ENV === 'production',
