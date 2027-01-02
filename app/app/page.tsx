@@ -39,6 +39,7 @@ import {
   reconcileCartWithStock,
   resolveProductStock,
   updateCartQuantity,
+  type PricingTier,
   type ProductStockSnapshot,
 } from '@/lib/pos/cart-stock';
 import {
@@ -203,13 +204,68 @@ export default function PosDashboard() {
       stamps_redeemed?: number;
       stamp_balance?: number;
       stamps_target?: number;
-      eligible_for_reward?: boolean;
+      reward_unlocked?: boolean;
+      total_visits?: number;
       cashback_earned?: number;
       cashback_redeemed?: number;
+      cashback_balance?: number;
+      member_discount?: number;
       free_items?: Array<{ qty: number; product_name: string }>;
+      skipped_free_items?: Array<{ product_name: string; reason: string }>;
     };
   } | null>(null);
   const { showToast } = useToast();
+
+  const showLoyaltyOutcomeToast = useCallback(
+    (l: {
+      customer_name?: string;
+      stamps_before?: number;
+      stamps_earned?: number;
+      stamps_redeemed?: number;
+      stamp_balance?: number;
+      stamps_target?: number;
+      reward_unlocked?: boolean;
+      total_visits?: number;
+      cashback_earned?: number;
+      cashback_redeemed?: number;
+      free_items?: Array<{ qty: number; product_name: string }>;
+      skipped_free_items?: Array<{ product_name: string; reason: string }>;
+    }) => {
+      const parts: string[] = [];
+      if (typeof l.stamps_earned === 'number' && l.stamps_earned > 0) {
+        const visitLabel =
+          typeof l.total_visits === 'number' && l.total_visits > 0
+            ? `Pembelian ke-${l.total_visits} · `
+            : '';
+        parts.push(
+          `${visitLabel}Stempel ${l.customer_name || 'Member'}: ${l.stamps_before ?? 0}/${l.stamps_target ?? 10} → ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10} (+${l.stamps_earned})${l.reward_unlocked ? ' · Siap tukar hadiah!' : ''}`
+        );
+      } else if (typeof l.stamps_redeemed === 'number' && l.stamps_redeemed > 0) {
+        parts.push(
+          `Tukar ${l.stamps_redeemed} stempel → sisa ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10}`
+        );
+      }
+      if ((l.cashback_redeemed ?? 0) > 0) {
+        parts.push(`Pakai cashback -Rp ${Math.round(l.cashback_redeemed!).toLocaleString('id-ID')}`);
+      }
+      if ((l.cashback_earned ?? 0) > 0) {
+        parts.push(`Cashback +Rp ${Math.round(l.cashback_earned!).toLocaleString('id-ID')}`);
+      }
+      if (Array.isArray(l.free_items) && l.free_items.length > 0) {
+        parts.push(
+          `Gratis: ${l.free_items.map(fi => `${fi.qty}x ${fi.product_name}`).join(', ')}`
+        );
+      }
+      if (parts.length > 0) {
+        showToast(parts.join(' · '), 'info');
+      }
+      if (Array.isArray(l.skipped_free_items) && l.skipped_free_items.length > 0) {
+        const skippedNames = l.skipped_free_items.map(s => s.product_name).join(', ');
+        showToast(`Bonus gratis dilewati karena stok habis: ${skippedNames}`, 'warning');
+      }
+    },
+    [showToast]
+  );
   const { settings: storeSettings, refreshSettings, updateSettings } = useStoreSettings();
   const effectivePrintSettings = useMemo(
     () => resolveEffectivePrintSettings(storeSettings, devicePrefs),
@@ -404,6 +460,10 @@ export default function PosDashboard() {
   const [userName, setUserName] = useState<string>('Kasir');
 
   const [activeSession, setActiveSession] = useState<CashSession | null>(null);
+  const activeSessionRef = useRef<CashSession | null>(null);
+  useEffect(() => {
+    activeSessionRef.current = activeSession;
+  }, [activeSession]);
   const [checkingSession, setCheckingSession] = useState(true);
   const [sessionLoadError, setSessionLoadError] = useState('');
   const [showCloseSessionModal, setShowCloseSessionModal] = useState(false);
@@ -1215,6 +1275,8 @@ export default function PosDashboard() {
           min_qty: Number(t.min_qty),
           tier_price: Number(t.tier_price),
           name: t.name,
+          starts_at: t.starts_at ?? null,
+          expires_at: t.expires_at ?? null,
         })),
         active_discount: localProd.active_discount
           ? {
@@ -1449,6 +1511,7 @@ export default function PosDashboard() {
     } catch { /* Corrupt local draft never affects server transactions. */ }
     draftReady.current = true;
     async function recover() {
+      if (userRole !== 'owner' && userRole !== 'cashier') return;
       const journal = JSON.parse(localStorage.getItem(checkoutKey) || 'null');
       const recoverUuid = journal?.payload?.checkout_key ?? journal?.checkout_key;
       const res = await fetch('/api/sales/recover' + (recoverUuid ? '?key=' + encodeURIComponent(recoverUuid) : ''));
@@ -1457,6 +1520,9 @@ export default function PosDashboard() {
       if (!sale) return;
       const receipt = { ...sale.receipt, timestamp: new Date(sale.receipt.timestamp) };
       if (sale.status === 'pending') {
+        pendingQrisLoyaltyRef.current = sale.loyalty
+          ? { saleId: String(sale.saleId), loyalty: sale.loyalty }
+          : null;
         setPendingQrisSale({ id: sale.saleId, transaction_code: sale.transaction_code, total_amount: receipt.total,
           original_amount: receipt.total + (receipt.discount || 0), discount: receipt.discount, items: receipt.items,
           payment_received: receipt.payment_received, change_given: receipt.change, split_cash_amount: receipt.split_cash_amount,
@@ -1473,7 +1539,7 @@ export default function PosDashboard() {
     }
     recover().catch(() => showToast('Pemulihan transaksi belum berhasil. Periksa koneksi lalu muat ulang.', 'error'));
     return () => { active = false; };
-  }, [userId, tenantId, outletId, showToast, applyCart, syncCartStockFromCatalog]);
+  }, [userId, userRole, tenantId, outletId, showToast, applyCart, syncCartStockFromCatalog]);
 
   useEffect(() => {
     if (userId && draftReady.current) {
@@ -1789,32 +1855,54 @@ export default function PosDashboard() {
     };
   }, [storeSettings.idle_lock_minutes, mode, isScreenLocked, isOffline, pendingQrisSale, userRole, lockCashierScreen]);
 
-  // QA-02: Live branch reassignment sync for Warehouse & Admin roles
+  // QA-02: Live branch reassignment sync for Warehouse, Admin & Cashier roles (skip Cashier with open shift)
+  const hasActiveCashSession = Boolean(activeSession);
   useEffect(() => {
-    if (!userId || (userRole !== 'warehouse' && userRole !== 'admin')) return;
+    if (!userId || (userRole !== 'warehouse' && userRole !== 'admin' && userRole !== 'cashier')) return;
+    if (userRole === 'cashier' && hasActiveCashSession) return;
     let checking = false;
     const checkReassignment = async () => {
       if (checking || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      if (userRole === 'cashier' && activeSessionRef.current) return;
       checking = true;
       try {
         const res = await fetch('/api/auth/me', { cache: 'no-store' });
         if (!res.ok) return;
         const me = (await res.json().catch(() => ({}))) as {
           outlet_id?: string;
-          outlets?: Array<{ id: string; name: string }>;
+          outlet_name?: string;
+          outlets?: OutletSummary[];
         };
         if (me.outlet_id && outletIdRef.current && me.outlet_id !== outletIdRef.current) {
           const nextOutletId = me.outlet_id;
+          if (Array.isArray(me.outlets)) {
+            setOutlets(me.outlets);
+          }
           const nextOutletName =
-            me.outlets?.find(o => o.id === nextOutletId)?.name || 'cabang baru';
+            me.outlets?.find(o => o.id === nextOutletId)?.name || me.outlet_name || 'cabang baru';
           outletIdRef.current = nextOutletId;
           setOutletId(nextOutletId);
-          setProductCacheScope(tenantIdRef.current, nextOutletId);
           clearProductCache();
+          setDesktopScopeContext({
+            tenantId: tenantIdRef.current,
+            outletId: nextOutletId,
+            outletName: nextOutletName,
+          });
+          setProductCacheScope(tenantIdRef.current, nextOutletId);
+          if (isTauriDesktop()) {
+            void exchangeDesktopSessionGrant({
+              force: true,
+              tId: tenantIdRef.current,
+              oId: nextOutletId,
+              uId: userId,
+            });
+          }
           await Promise.all([
             refreshSettings(true),
             refreshOutlets(),
-            fetchExpiringAlertItems(),
+            ...(isManagementRole(userRole) || userRole === 'warehouse'
+              ? [fetchExpiringAlertItems()]
+              : [refreshProductCache(true), fetchActiveDiscounts()]),
           ]);
           setAdminRefreshSignal(prev => prev + 1);
           showToast(`Cabang Anda dipindahkan ke ${nextOutletName}. Data telah disegarkan.`, 'info');
@@ -1832,7 +1920,9 @@ export default function PosDashboard() {
         void checkReassignment();
       }
     };
+    const onReassigned = () => { void checkReassignment(); };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('fahinex-outlet-reassigned', onReassigned);
     document.addEventListener('visibilitychange', onVisibility);
     const pollId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -1842,10 +1932,21 @@ export default function PosDashboard() {
 
     return () => {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('fahinex-outlet-reassigned', onReassigned);
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(pollId);
     };
-  }, [userId, userRole, refreshSettings, refreshOutlets, fetchExpiringAlertItems, showToast]);
+  }, [
+    userId,
+    userRole,
+    hasActiveCashSession,
+    refreshSettings,
+    refreshOutlets,
+    fetchExpiringAlertItems,
+    fetchActiveDiscounts,
+    exchangeDesktopSessionGrant,
+    showToast,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1975,7 +2076,7 @@ export default function PosDashboard() {
       const stampRewardDiscount = loyaltyEval?.rewardDiscount ?? 0;
       const cachedProductById = new Map(getAllCachedProducts().map(p => [p.id, p]));
       const effectiveFreeIds =
-        selectedFreeBenefitIds.length > 0
+        !isOffline && selectedFreeBenefitIds.length > 0
           ? Array.from(
               new Set([
                 ...activeMemberBenefits
@@ -1985,6 +2086,7 @@ export default function PosDashboard() {
               ])
             )
           : undefined;
+      const effectiveRedeemCashbackRequested = !isOffline && redeemCashback;
       const memberBenefitEval = selectedCustomer
         ? computeMemberBenefitsEffect({
             benefits: activeMemberBenefits,
@@ -1996,7 +2098,7 @@ export default function PosDashboard() {
             netAfterManualAndStamp: Math.max(0, netBeforeReward - stampRewardDiscount),
             customerCashbackBalance: selectedCustomer.cashback_balance ?? 0,
             customerStampBalanceAfterStampOps: loyaltyEval?.nextStampBalance ?? selectedCustomer.stamp_balance,
-            redeemCashbackRequested: redeemCashback,
+            redeemCashbackRequested: effectiveRedeemCashbackRequested,
             requestedFreeBenefitIds: effectiveFreeIds,
           })
         : null;
@@ -2040,7 +2142,7 @@ export default function PosDashboard() {
         discount,
         customer_id: selectedCustomer?.id ?? null,
         redeem_loyalty_reward: Boolean(selectedCustomer && redeemLoyaltyReward && loyaltyEval?.canRedeem),
-        redeem_cashback: Boolean(selectedCustomer && redeemCashback && (memberBenefitEval?.cashbackRedeemed ?? 0) > 0),
+        redeem_cashback: Boolean(selectedCustomer && effectiveRedeemCashbackRequested && (memberBenefitEval?.cashbackRedeemed ?? 0) > 0),
         free_benefit_ids: effectiveFreeIds ?? [],
         method,
         received: method === 'SPLIT' ? (splitCash || 0) : received,
@@ -2060,7 +2162,7 @@ export default function PosDashboard() {
         split_qris_amount: method === 'SPLIT' ? splitQris : undefined,
         customer_id: selectedCustomer?.id ?? undefined,
         redeem_loyalty_reward: Boolean(selectedCustomer && redeemLoyaltyReward && loyaltyEval?.canRedeem),
-        redeem_cashback: Boolean(selectedCustomer && redeemCashback && (memberBenefitEval?.cashbackRedeemed ?? 0) > 0),
+        redeem_cashback: Boolean(selectedCustomer && effectiveRedeemCashbackRequested && (memberBenefitEval?.cashbackRedeemed ?? 0) > 0),
         ...(effectiveFreeIds && effectiveFreeIds.length > 0 ? { free_benefit_ids: effectiveFreeIds } : {}),
         items: serializedItems,
       };
@@ -2083,6 +2185,38 @@ export default function PosDashboard() {
       }
 
       const enqueueOfflineCashSale = async (): Promise<boolean> => {
+        const effectiveRedeemCashback = 0;
+        const effectiveFreeBenefitIds: string[] = [];
+        const offlineMemberBenefitEval = selectedCustomer
+          ? computeMemberBenefitsEffect({
+              benefits: activeMemberBenefits,
+              items: cart.map(i => ({
+                productId: i.id.startsWith('custom-') ? null : i.id,
+                category: i.id.startsWith('custom-') ? null : cachedProductById.get(i.id)?.category ?? null,
+                subtotal: i.subtotal,
+              })),
+              netAfterManualAndStamp: Math.max(0, netBeforeReward - stampRewardDiscount),
+              customerCashbackBalance: effectiveRedeemCashback,
+              customerStampBalanceAfterStampOps: loyaltyEval?.nextStampBalance ?? selectedCustomer.stamp_balance,
+              redeemCashbackRequested: false,
+              requestedFreeBenefitIds: effectiveFreeBenefitIds,
+            })
+          : null;
+        const offlineLoyaltyDiscount =
+          stampRewardDiscount + (offlineMemberBenefitEval?.memberDiscountAmount ?? 0);
+        const offlineNetBeforeTax = Math.max(
+          0,
+          Math.round((netBeforeReward - offlineLoyaltyDiscount) * 100) / 100
+        );
+        const offlineTaxCalc = calculateOrderTax({
+          netAfterDiscount: offlineNetBeforeTax,
+          taxEnabled: storeSettings.tax_enabled,
+          taxLabel: storeSettings.tax_label,
+          taxRatePct: storeSettings.tax_rate_pct,
+          taxInclusive: storeSettings.tax_inclusive,
+        });
+        const offlineFinalTotal = offlineTaxCalc.grandTotal;
+        const offlineChangeGiven = Math.max(0, payload.payment_received - offlineFinalTotal);
         const scopeKey = buildOfflineScopeKey(tenantIdRef.current, outletIdRef.current);
         const offlineCode = generateOfflineReceiptCode();
         const receiptItems = cart.map(i => ({
@@ -2104,7 +2238,7 @@ export default function PosDashboard() {
             discount: payload.discount,
             payment_method: 'CASH',
             payment_received: payload.payment_received,
-            change_given: payload.change_given,
+            change_given: offlineChangeGiven,
             customer_id: payload.customer_id ?? null,
             redeem_loyalty_reward: payload.redeem_loyalty_reward,
             items: payload.items,
@@ -2112,10 +2246,10 @@ export default function PosDashboard() {
           receipt_snapshot: {
             cashier: userNameRef.current || 'Kasir',
             items: receiptItems,
-            total: finalTotal,
+            total: offlineFinalTotal,
             discount,
             payment_received: payload.payment_received,
-            change: change_given,
+            change: offlineChangeGiven,
           },
         };
         if (isTauriDesktop()) {
@@ -2128,7 +2262,7 @@ export default function PosDashboard() {
               total_amount: payload.total_amount,
               discount: payload.discount,
               payment_received: payload.payment_received,
-              change_given: payload.change_given,
+              change_given: offlineChangeGiven,
               customer_id: payload.customer_id ?? null,
               redeem_loyalty_reward: payload.redeem_loyalty_reward,
               items: payload.items.map(item => ({
@@ -2195,23 +2329,23 @@ export default function PosDashboard() {
           transaction_code: offlineCode,
           cashier: entry.receipt_snapshot.cashier,
           items: receiptItems,
-          total: finalTotal,
+          total: offlineFinalTotal,
           discount,
           payment_method: 'CASH',
           payment_received: payload.payment_received,
-          change: change_given,
+          change: offlineChangeGiven,
           timestamp: new Date(),
           offline_pending: true,
           customer_name: selectedCustomer?.name ?? null,
           customer_phone: selectedCustomer?.phone ?? null,
           loyalty_reward_discount: 0,
-          ...(taxCalc.taxAmount > 0
+          ...(offlineTaxCalc.taxAmount > 0
             ? {
-                tax_label: taxCalc.taxLabel,
-                tax_rate_pct: taxCalc.taxRatePct,
-                tax_inclusive: taxCalc.taxInclusive,
-                tax_base_amount: taxCalc.taxBaseAmount,
-                tax_amount: taxCalc.taxAmount,
+                tax_label: offlineTaxCalc.taxLabel,
+                tax_rate_pct: offlineTaxCalc.taxRatePct,
+                tax_inclusive: offlineTaxCalc.taxInclusive,
+                tax_base_amount: offlineTaxCalc.taxBaseAmount,
+                tax_amount: offlineTaxCalc.taxAmount,
               }
             : {}),
         };
@@ -2275,19 +2409,22 @@ export default function PosDashboard() {
             if (!corrected) return item;
             const fresh = cachedMap.get(item.id);
             const nextUnit = Number(corrected.unit_price);
+            const reconciledTiers: PricingTier[] | undefined = fresh?.pricing_tiers
+              ? fresh.pricing_tiers.map((t, idx) => ({
+                  id: t.id ?? `${item.id}-tier-${idx}`,
+                  product_id: t.product_id ?? item.id,
+                  min_qty: Number(t.min_qty),
+                  tier_price: Number(t.tier_price),
+                  name: t.name,
+                  starts_at: t.starts_at ?? null,
+                  expires_at: t.expires_at ?? null,
+                }))
+              : undefined;
             return {
               ...item,
               price: nextUnit,
               basePrice: fresh ? Number(fresh.sell_price) : item.basePrice,
-              pricingTiers: fresh?.pricing_tiers
-                ? fresh.pricing_tiers.map((t, idx) => ({
-                    id: t.id ?? `${item.id}-tier-${idx}`,
-                    product_id: t.product_id ?? item.id,
-                    min_qty: Number(t.min_qty),
-                    tier_price: Number(t.tier_price),
-                    name: t.name,
-                  }))
-                : item.pricingTiers,
+              pricingTiers: reconciledTiers ?? item.pricingTiers,
               activeDiscount: fresh
                 ? fresh.active_discount
                   ? {
@@ -2344,42 +2481,7 @@ export default function PosDashboard() {
 
       showToast(`Transaksi tersimpan (${data.transaction_code}).`, 'success');
       if (data.loyalty) {
-        const l = data.loyalty as {
-          customer_name?: string;
-          stamps_before?: number;
-          stamps_earned?: number;
-          stamps_redeemed?: number;
-          stamp_balance?: number;
-          stamps_target?: number;
-          eligible_for_reward?: boolean;
-          cashback_earned?: number;
-          cashback_redeemed?: number;
-          free_items?: Array<{ qty: number; product_name: string }>;
-        };
-        const parts: string[] = [];
-        if (typeof l.stamps_earned === 'number' && l.stamps_earned > 0) {
-          parts.push(
-            `Stempel ${l.customer_name || 'Member'}: ${l.stamps_before ?? 0}/${l.stamps_target ?? 10} → ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10} (+${l.stamps_earned})${l.eligible_for_reward ? ' · Siap tukar hadiah!' : ''}`
-          );
-        } else if (typeof l.stamps_redeemed === 'number' && l.stamps_redeemed > 0) {
-          parts.push(
-            `Tukar ${l.stamps_redeemed} stempel → sisa ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10}`
-          );
-        }
-        if ((l.cashback_redeemed ?? 0) > 0) {
-          parts.push(`Pakai cashback -Rp ${Math.round(l.cashback_redeemed!).toLocaleString('id-ID')}`);
-        }
-        if ((l.cashback_earned ?? 0) > 0) {
-          parts.push(`Cashback +Rp ${Math.round(l.cashback_earned!).toLocaleString('id-ID')}`);
-        }
-        if (Array.isArray(l.free_items) && l.free_items.length > 0) {
-          parts.push(
-            `Gratis: ${l.free_items.map(fi => `${fi.qty}x ${fi.product_name}`).join(', ')}`
-          );
-        }
-        if (parts.length > 0) {
-          showToast(parts.join(' · '), 'info');
-        }
+        showLoyaltyOutcomeToast(data.loyalty);
       }
 
       // Build receipt data and print
@@ -2431,17 +2533,19 @@ export default function PosDashboard() {
         enteredPendingQris
       );
     }
-  }, [cart, paying, isOffline, showToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, activeMemberBenefits, redeemCashback, selectedFreeBenefitIds, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, redirectToSessionExpired, stageCartToDesktop]);
+  }, [cart, paying, isOffline, showToast, showLoyaltyOutcomeToast, discount, selectedCustomer, loyaltyProgram, redeemLoyaltyReward, activeMemberBenefits, redeemCashback, selectedFreeBenefitIds, pendingQrisSale, userId, tenantId, outletId, fetchCashStatus, storeSettings.auto_print_receipt, storeSettings.tax_enabled, storeSettings.tax_label, storeSettings.tax_rate_pct, storeSettings.tax_inclusive, effectivePrintSettings, applyCart, reloadOfflineOutbox, reportTransportFailure, redirectToSessionExpired, stageCartToDesktop]);
 
   const handleReprint = useCallback(() => {
+    if (userRole !== 'owner' && userRole !== 'cashier') return;
     if (lastReceiptRef.current) {
       printReceipt(lastReceiptRef.current, effectivePrintSettings);
     } else {
       showToast('Belum ada transaksi terakhir pada sesi ini.', 'info');
     }
-  }, [effectivePrintSettings, showToast]);
+  }, [userRole, effectivePrintSettings, showToast]);
 
   const handleManualKickDrawer = useCallback(() => {
+    if (userRole !== 'owner' && userRole !== 'cashier') return;
     if (isTauriDesktop()) {
       void openCashDrawerIfSupported().then(ok => {
         if (ok) {
@@ -2465,7 +2569,7 @@ export default function PosDashboard() {
       return;
     }
     showToast('Fitur buka laci kasir hanya tersedia di aplikasi desktop atau printer thermal lokal.', 'info');
-  }, [localCupsPrintEnabled, effectivePrintSettings.print_mode, showToast]);
+  }, [userRole, localCupsPrintEnabled, effectivePrintSettings.print_mode, showToast]);
 
   const handleSkipPrintReceipt = useCallback(() => {
     if (pendingPrintReceipt?.kickDrawerOnSkip) {
@@ -2649,7 +2753,7 @@ export default function PosDashboard() {
     if (!selectedCustomer) return null;
     const cachedMap = new Map(getAllCachedProducts().map(p => [p.id, p]));
     const effectiveFreeIds =
-      selectedFreeBenefitIds.length > 0
+      !isOffline && selectedFreeBenefitIds.length > 0
         ? Array.from(
             new Set([
               ...activeMemberBenefits
@@ -2670,7 +2774,7 @@ export default function PosDashboard() {
       customerCashbackBalance: selectedCustomer.cashback_balance ?? 0,
       customerStampBalanceAfterStampOps:
         loyaltyPreview?.nextStampBalance ?? selectedCustomer.stamp_balance,
-      redeemCashbackRequested: redeemCashback,
+      redeemCashbackRequested: !isOffline && redeemCashback,
       requestedFreeBenefitIds: effectiveFreeIds,
     });
   }, [
@@ -2680,6 +2784,7 @@ export default function PosDashboard() {
     netBeforeLoyaltyReward,
     stampRewardDiscount,
     loyaltyPreview,
+    isOffline,
     redeemCashback,
     selectedFreeBenefitIds,
   ]);
@@ -2736,7 +2841,11 @@ export default function PosDashboard() {
             : undefined
       }
       refreshingData={refreshingKasir}
-      onOpenOfflinePos={desktopRuntime ? () => void handleSwitchToOfflinePos() : undefined}
+      onOpenOfflinePos={
+        desktopRuntime && (isOwnerRole(userRole) || userRole === 'cashier')
+          ? () => void handleSwitchToOfflinePos()
+          : undefined
+      }
       onLockScreen={
         mode === 'warung' && (isOwnerRole(userRole) || userRole === 'cashier') && !isOffline && !pendingQrisSale
           ? lockCashierScreen
@@ -3031,7 +3140,17 @@ export default function PosDashboard() {
         </ModalDialog>
 
         <div className="pos-workspace-split flex-1 flex flex-col md:flex-row gap-3.5 overflow-hidden relative min-w-0">
-          {userRole === 'warehouse' || mode === 'warehouse' ? (
+          {userRole === '' ? (
+            <div
+              id="pos-role-loading-shell"
+              role="status"
+              aria-live="polite"
+              className="flex-1 flex flex-col items-center justify-center gap-2 rounded-xl border border-outline-variant bg-surface-container-lowest p-6 text-xs text-on-surface-variant"
+            >
+              <RefreshCw size={18} className="animate-spin text-on-surface-variant" aria-hidden="true" />
+              <span>Memuat ruang kerja...</span>
+            </div>
+          ) : userRole === 'warehouse' || mode === 'warehouse' ? (
             <WarehouseStockView
               key={outletId || 'warehouse-default'}
               outletId={outletId}
@@ -3366,31 +3485,7 @@ export default function PosDashboard() {
               pendingQrisLoyaltyRef.current &&
               pendingQrisLoyaltyRef.current.saleId === String(pendingQrisSale.id)
             ) {
-              const l = pendingQrisLoyaltyRef.current.loyalty;
-              const parts: string[] = [];
-              if (typeof l.stamps_earned === 'number' && l.stamps_earned > 0) {
-                parts.push(
-                  `Stempel ${l.customer_name || 'Member'}: ${l.stamps_before ?? 0}/${l.stamps_target ?? 10} → ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10} (+${l.stamps_earned})${l.eligible_for_reward ? ' · Siap tukar hadiah!' : ''}`
-                );
-              } else if (typeof l.stamps_redeemed === 'number' && l.stamps_redeemed > 0) {
-                parts.push(
-                  `Tukar ${l.stamps_redeemed} stempel → sisa ${l.stamp_balance ?? 0}/${l.stamps_target ?? 10}`
-                );
-              }
-              if ((l.cashback_redeemed ?? 0) > 0) {
-                parts.push(`Pakai cashback -Rp ${Math.round(l.cashback_redeemed!).toLocaleString('id-ID')}`);
-              }
-              if ((l.cashback_earned ?? 0) > 0) {
-                parts.push(`Cashback +Rp ${Math.round(l.cashback_earned!).toLocaleString('id-ID')}`);
-              }
-              if (Array.isArray(l.free_items) && l.free_items.length > 0) {
-                parts.push(
-                  `Gratis: ${l.free_items.map(fi => `${fi.qty}x ${fi.product_name}`).join(', ')}`
-                );
-              }
-              if (parts.length > 0) {
-                showToast(parts.join(' · '), 'info');
-              }
+              showLoyaltyOutcomeToast(pendingQrisLoyaltyRef.current.loyalty);
             }
             pendingQrisLoyaltyRef.current = null;
             
@@ -3779,6 +3874,10 @@ export default function PosDashboard() {
                   </div>
                   {(pendingPrintReceipt.receipt.loyalty_stamps_earned ?? 0) > 0 && (
                     <span className="text-[0.6875rem] font-medium text-success">
+                      {typeof pendingPrintReceipt.receipt.loyalty_total_visits === 'number' &&
+                        pendingPrintReceipt.receipt.loyalty_total_visits > 0 && (
+                          <>Pembelian ke-{pendingPrintReceipt.receipt.loyalty_total_visits} · </>
+                        )}
                       +{pendingPrintReceipt.receipt.loyalty_stamps_earned} stempel bertambah dari pembelian ini
                       {pendingPrintReceipt.receipt.loyalty_stamp_balance >=
                       pendingPrintReceipt.receipt.loyalty_stamps_target
@@ -3786,6 +3885,22 @@ export default function PosDashboard() {
                         : '.'}
                     </span>
                   )}
+                  {!(pendingPrintReceipt.receipt.loyalty_stamps_earned ?? 0) &&
+                    typeof pendingPrintReceipt.receipt.loyalty_total_visits === 'number' &&
+                    pendingPrintReceipt.receipt.loyalty_total_visits > 0 && (
+                      <span className="text-[0.6875rem] font-medium text-on-surface-variant">
+                        Pembelian ke-{pendingPrintReceipt.receipt.loyalty_total_visits}
+                      </span>
+                    )}
+                  {Array.isArray(pendingPrintReceipt.receipt.loyalty_free_items) &&
+                    pendingPrintReceipt.receipt.loyalty_free_items.length > 0 && (
+                      <span className="text-[0.6875rem] font-medium text-success">
+                        Bonus gratis:{' '}
+                        {pendingPrintReceipt.receipt.loyalty_free_items
+                          .map(fi => `${fi.qty}x ${fi.product_name}`)
+                          .join(', ')}
+                      </span>
+                    )}
                   {(pendingPrintReceipt.receipt.loyalty_stamps_redeemed ?? 0) > 0 && (
                     <span className="text-[0.6875rem] font-medium text-on-surface-variant">
                       Ditukar {pendingPrintReceipt.receipt.loyalty_stamps_redeemed} stempel pada transaksi ini.
@@ -3841,14 +3956,9 @@ export default function PosDashboard() {
         userName={userName || 'Kasir'}
         userRoleLabel={isOwnerRole(userRole) ? 'Pemilik' : 'Kasir'}
         isOffline={isOffline}
+        canForceLogout={!(userRole === 'cashier' && Boolean(activeSession))}
         onUnlock={unlockCashierScreen}
         onForceLogout={() => {
-          setIsScreenLocked(false);
-          try {
-            sessionStorage.removeItem(lockStorageKey);
-          } catch {
-            // ignore
-          }
           window.dispatchEvent(
             new CustomEvent('fahinex-request-logout', { detail: { bypassShiftGuard: false } })
           );

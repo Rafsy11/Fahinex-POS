@@ -387,14 +387,22 @@ export default function PaymentPanel({
             onRedeemRewardChange={onRedeemLoyaltyRewardChange}
             netBeforeReward={Math.max(0, warungTotal - discount)}
             activeMemberBenefits={activeMemberBenefits}
-            redeemCashback={redeemCashback}
-            onRedeemCashbackChange={onRedeemCashbackChange}
-            selectedFreeBenefitIds={selectedFreeBenefitIds}
-            onToggleFreeBenefit={onToggleFreeBenefit}
+            redeemCashback={isOffline ? false : redeemCashback}
+            onRedeemCashbackChange={isOffline ? undefined : onRedeemCashbackChange}
+            selectedFreeBenefitIds={isOffline ? [] : selectedFreeBenefitIds}
+            onToggleFreeBenefit={isOffline ? undefined : onToggleFreeBenefit}
             memberBenefitSummary={memberBenefitSummary}
             isOffline={isOffline}
             onToast={onToast}
           />
+        )}
+        {isOffline && selectedCustomer && (
+          <p
+            role="status"
+            className="text-[0.6875rem] text-warning bg-warning-container/40 border border-warning/30 rounded-lg px-2.5 py-1.5 leading-snug shrink-0"
+          >
+            Penukaran cashback &amp; bonus gratis memerlukan koneksi online.
+          </p>
         )}
 
         {/* ── Discount Panel ───────────────────────────────────────────────── */}

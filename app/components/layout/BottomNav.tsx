@@ -123,7 +123,7 @@ export default function BottomNav({
                 </button>
               )}
 
-              {userRole !== 'warehouse' && (
+              {(userRole === 'owner' || userRole === 'cashier') && (
                 <button
                   type="button"
                   onClick={() => { onReprint?.(); setShowMenu(false); }}

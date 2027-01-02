@@ -9,6 +9,7 @@ interface CashierLockOverlayProps {
   userName: string;
   userRoleLabel: string;
   isOffline: boolean;
+  canForceLogout?: boolean;
   onUnlock: (unlockedBy: 'self' | 'owner_override' | 'admin_override') => void;
   onForceLogout: () => void;
 }
@@ -30,6 +31,7 @@ export default function CashierLockOverlay({
   userName,
   userRoleLabel,
   isOffline,
+  canForceLogout = true,
   onUnlock,
   onForceLogout,
 }: CashierLockOverlayProps) {
@@ -286,34 +288,41 @@ export default function CashierLockOverlay({
             <span>{overrideMode ? 'Gunakan PIN Saya' : 'Override Owner'}</span>
           </button>
 
-          {confirmLogout ? (
-            <div className="flex items-center gap-1.5">
+          {canForceLogout && (
+            confirmLogout ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onForceLogout}
+                  className="text-error font-semibold hover:underline cursor-pointer"
+                >
+                  Ya, Keluar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmLogout(false)}
+                  className="text-on-surface-variant hover:text-on-surface cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={onForceLogout}
-                className="text-error font-semibold hover:underline cursor-pointer"
+                onClick={() => setConfirmLogout(true)}
+                className="inline-flex items-center gap-1 text-error hover:underline cursor-pointer"
               >
-                Ya, Keluar
+                <LogOut size={14} aria-hidden="true" />
+                <span>Ganti Akun</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmLogout(false)}
-                className="text-on-surface-variant hover:text-on-surface cursor-pointer"
-              >
-                Batal
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmLogout(true)}
-              className="inline-flex items-center gap-1 text-error hover:underline cursor-pointer"
-            >
-              <LogOut size={14} aria-hidden="true" />
-              <span>Ganti Akun</span>
-            </button>
+            )
           )}
         </div>
+        {!canForceLogout && (
+          <p className="w-full rounded-lg border border-warning/30 bg-warning-container/40 px-3 py-2 text-[0.6875rem] text-on-warning-container text-center leading-snug">
+            Shift kasir masih aktif — buka layar dengan PIN kasir atau PIN Pemilik/Admin untuk menutup shift terlebih dahulu.
+          </p>
+        )}
       </div>
     </dialog>
   );

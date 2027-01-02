@@ -79,6 +79,8 @@ type AppShellProps = {
   subscription?: TenantSubscriptionSummary | null;
 };
 
+const NOTIFICATIONS_POLL_MS = 60_000;
+
 function getEnabledMenuItems(menuEl: HTMLElement | null): HTMLElement[] {
   if (!menuEl) return [];
   return Array.from(
@@ -241,7 +243,7 @@ export default function AppShell({
   }, [showToast, isServerOffline]);
 
   const fetchOwnerNotifications = useCallback(async () => {
-    if (!isManager) return;
+    if (!isManager || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
     setLoadingNotifications(true);
     try {
       const res = await fetch('/api/notifications', { cache: 'no-store' });
@@ -259,10 +261,27 @@ export default function AppShell({
 
   useEffect(() => {
     if (!isManager) return;
+    const poll = () => {
+      if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void fetchOwnerNotifications();
+      }
+    };
     const kick = setTimeout(() => {
-      void fetchOwnerNotifications();
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void fetchOwnerNotifications();
+      }
     }, 0);
-    return () => clearTimeout(kick);
+    const onFocus = () => poll();
+    const onVisibility = () => poll();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = window.setInterval(poll, NOTIFICATIONS_POLL_MS);
+    return () => {
+      clearTimeout(kick);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
   }, [isManager, activeOutletId, fetchOwnerNotifications]);
 
   const handleNotificationAction = useCallback(
@@ -411,6 +430,22 @@ export default function AppShell({
     }
 
     if (webLogoutOk || (typeof window !== 'undefined' && isTauriDesktop())) {
+      if (typeof window !== 'undefined') {
+        try {
+          const lockKeysToRemove: string[] = [];
+          for (let i = 0; i < window.sessionStorage.length; i += 1) {
+            const key = window.sessionStorage.key(i);
+            if (key && key.startsWith('fahinex_screen_locked:')) {
+              lockKeysToRemove.push(key);
+            }
+          }
+          for (const key of lockKeysToRemove) {
+            window.sessionStorage.removeItem(key);
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
       router.push('/login');
       router.refresh();
     }
@@ -705,20 +740,47 @@ export default function AppShell({
 
             <div className="h-5 w-px bg-outline-variant shrink-0" aria-hidden="true" />
 
-            <h1
-              id="brand-title"
-              title={storeSettingsLoading ? undefined : storeSettings.store_name}
-              className="font-heading text-xs sm:text-[0.8125rem] font-semibold tracking-[-0.01em] text-on-surface leading-snug truncate max-w-[11rem] sm:max-w-[14rem] lg:max-w-[180px]"
-            >
-              {storeSettingsLoading ? (
-                <span
-                  className="inline-block h-3.5 w-24 rounded bg-surface-container-high animate-pulse align-middle"
-                  aria-label="Memuat nama toko"
-                />
-              ) : (
-                storeSettings.store_name
-              )}
-            </h1>
+            {(() => {
+              const primaryTitle = storeSettings.tenant_name || storeSettings.store_name;
+              const showBranchSubtitle = Boolean(
+                !storeSettingsLoading &&
+                  storeSettings.tenant_name &&
+                  storeSettings.store_name &&
+                  storeSettings.tenant_name !== storeSettings.store_name
+              );
+              return (
+                <div className="flex flex-col min-w-0 leading-tight">
+                  <h1
+                    id="brand-title"
+                    title={
+                      storeSettingsLoading
+                        ? undefined
+                        : showBranchSubtitle
+                          ? `${primaryTitle} — ${storeSettings.store_name}`
+                          : primaryTitle
+                    }
+                    className="font-heading text-xs sm:text-[0.8125rem] font-semibold tracking-[-0.01em] text-on-surface leading-snug truncate max-w-[11rem] sm:max-w-[14rem] lg:max-w-[180px]"
+                  >
+                    {storeSettingsLoading ? (
+                      <span
+                        className="inline-block h-3.5 w-24 rounded bg-surface-container-high animate-pulse align-middle"
+                        aria-label="Memuat nama toko"
+                      />
+                    ) : (
+                      primaryTitle
+                    )}
+                  </h1>
+                  {showBranchSubtitle && (
+                    <span
+                      title={storeSettings.store_name}
+                      className="text-[0.625rem] font-medium text-on-surface-variant truncate max-w-[11rem] sm:max-w-[14rem] lg:max-w-[180px]"
+                    >
+                      {storeSettings.store_name}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Monochrome Mode Switcher Tabs (Desktop/Tablet Split Shell) */}
