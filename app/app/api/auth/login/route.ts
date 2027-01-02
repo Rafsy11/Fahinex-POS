@@ -33,12 +33,10 @@ interface MembershipLookupRow {
   assigned_outlet_active: boolean | null;
   assigned_outlet_name: string | null;
   assigned_session_duration_hours: number | null;
-  assigned_remember_me_enabled: boolean | null;
   default_outlet_id: string | null;
   default_outlet_active: boolean | null;
   default_outlet_name: string | null;
   default_session_duration_hours: number | null;
-  default_remember_me_enabled: boolean | null;
 }
 
 interface ResolvedMembershipOutlet {
@@ -46,7 +44,6 @@ interface ResolvedMembershipOutlet {
   outletActive: boolean;
   outletName: string;
   sessionDurationHours: number;
-  rememberMeEnabled: boolean;
 }
 
 function resolveMembershipOutlet(row: MembershipLookupRow): ResolvedMembershipOutlet {
@@ -58,7 +55,6 @@ function resolveMembershipOutlet(row: MembershipLookupRow): ResolvedMembershipOu
       outletActive: active,
       outletName: row.assigned_outlet_name ?? '',
       sessionDurationHours: Number(row.assigned_session_duration_hours ?? DEFAULT_SESSION_DURATION_HOURS),
-      rememberMeEnabled: row.assigned_remember_me_enabled !== false,
     };
   }
   const active = row.default_outlet_id !== null && row.default_outlet_active === true;
@@ -67,7 +63,6 @@ function resolveMembershipOutlet(row: MembershipLookupRow): ResolvedMembershipOu
     outletActive: active,
     outletName: row.default_outlet_name ?? '',
     sessionDurationHours: Number(row.default_session_duration_hours ?? DEFAULT_SESSION_DURATION_HOURS),
-    rememberMeEnabled: row.default_remember_me_enabled !== false,
   };
 }
 
@@ -97,12 +92,10 @@ async function queryUserMemberships(userId: string): Promise<MembershipLookupRow
        mo.is_active AS assigned_outlet_active,
        mo.name AS assigned_outlet_name,
        mo.session_duration_hours AS assigned_session_duration_hours,
-       mo.remember_me_enabled AS assigned_remember_me_enabled,
        o.id AS default_outlet_id,
        o.is_active AS default_outlet_active,
        o.name AS default_outlet_name,
-       o.session_duration_hours AS default_session_duration_hours,
-       o.remember_me_enabled AS default_remember_me_enabled
+       o.session_duration_hours AS default_session_duration_hours
      FROM core.tenant_memberships m
      JOIN core.tenants t ON t.id = m.tenant_id
      LEFT JOIN core.outlets mo ON mo.id = m.outlet_id AND mo.tenant_id = m.tenant_id
@@ -145,7 +138,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { username, pin, rememberMe } = validation.data;
+    const { username, pin } = validation.data;
     const normalizedUsername = username.trim().toLowerCase();
 
     // 1. Client/IP rate limit (15 attempts per 5 mins) without collapsing LAN terminals into ip:unknown
@@ -365,8 +358,6 @@ export async function POST(req: Request) {
     const sessionFamilyId = randomUUID();
     const sessionDurationSec = resolveLoginSessionDurationSec({
       sessionDurationHours: resolvedOutlet.sessionDurationHours,
-      rememberMeEnabled: resolvedOutlet.rememberMeEnabled,
-      rememberMe,
     });
 
     const signed = signSessionJwt(

@@ -4,7 +4,7 @@ import { enforceRateLimit } from '@/lib/rate-limiter';
 
 /**
  * GET /api/store-settings/public
- * Returns minimal non-sensitive store branding (name, subtitle, remember_me flag)
+ * Returns minimal non-sensitive store branding (name, subtitle)
  * for unauthenticated pages such as Login, rate-limited to curb slug enumeration.
  */
 export async function GET(req?: Request) {
@@ -19,7 +19,6 @@ export async function GET(req?: Request) {
     return NextResponse.json({
       store_name: branding.store_name,
       store_subtitle: branding.store_subtitle,
-      remember_me_enabled: branding.remember_me_enabled,
     });
   } catch (err) {
     console.error('Error fetching public store branding:', err);

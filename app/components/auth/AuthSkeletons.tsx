@@ -95,7 +95,7 @@ export function SignupSkeleton() {
 
 /**
  * Pixel-matched loading skeleton for `/login` (`460px` container, two `h-12` fields,
- * remember-me / forgot-password row, `h-12` CTA, and footer link).
+ * forgot-password row, `h-12` CTA, and footer link).
  *
  * @returns Non-interactive skeleton matching `LoginFormView` geometry.
  * @example
@@ -133,13 +133,7 @@ export function LoginSkeleton() {
             <div className="auth-skeleton-control auth-skeleton-control--field w-full h-12 rounded-lg border border-transparent" />
           </div>
 
-          <div className="flex items-center justify-between gap-3 -my-1 min-h-[44px]">
-            <div className="inline-flex items-center gap-2.5">
-              <span className="auth-skeleton-control w-4 h-4 shrink-0 rounded" />
-              <span className="text-sm font-medium auth-skeleton-bar auth-skeleton-remember">
-                Ingat selama 30 hari
-              </span>
-            </div>
+          <div className="flex items-center justify-end -my-1 min-h-[44px]">
             <span className="text-sm font-medium auth-skeleton-bar auth-skeleton-link">
               Lupa password?
             </span>

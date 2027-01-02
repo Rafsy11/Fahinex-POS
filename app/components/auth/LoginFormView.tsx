@@ -147,8 +147,8 @@ function LoginQueryNotices() {
 /**
  * Clean 50/50 split sign-in screen: minimalist cardless form on the left,
  * full-bleed editorial avatar illustration on the right, zero superfluous
- * telemetry or marketing clutter, with full browser autofill, 30-day session
- * toggle, post-interaction ARIA validation, and semantic progress loading.
+ * telemetry or marketing clutter, with full browser autofill, post-interaction
+ * ARIA validation, and semantic progress loading.
  *
  * @param props.initialBranding Server-hydrated store name & subtitle to avoid first-paint flash.
  * @example <LoginFormView initialBranding={{ store_name: 'Toko Makmur', store_subtitle: 'POS Harian' }} />
@@ -160,12 +160,8 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { refreshSettings } = useStoreSettings();
 
-  const rememberMeAllowed = initialBranding.remember_me_enabled !== false;
-  const configuredSessionHours = initialBranding.session_duration_hours ?? 24;
-
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
   const [showPwd, setShowPwd] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -274,7 +270,6 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
           body: JSON.stringify({
             username: username.trim(),
             pin: password,
-            rememberMe: rememberMeAllowed ? rememberMe : false,
           }),
         });
 
@@ -320,7 +315,7 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
         setLoading(false);
       }
     },
-    [username, password, rememberMe, rememberMeAllowed, loading, lockoutSeconds, router, triggerShake, refreshSettings]
+    [username, password, loading, lockoutSeconds, router, triggerShake, refreshSettings]
   );
 
   const lockoutProgressPct =
@@ -462,30 +457,8 @@ export default function LoginFormView({ initialBranding }: LoginFormViewProps) {
                 )}
               </div>
 
-              {/* Remember 30 days (when enabled by outlet policy) + Forgot PIN Row */}
-              <div className="flex items-center justify-between gap-3 -my-1">
-                {rememberMeAllowed ? (
-                  <label
-                    htmlFor="remember-me"
-                    className="inline-flex items-center gap-2.5 min-h-[44px] cursor-pointer select-none text-sm font-medium text-on-surface-variant hover:text-on-surface transition-colors"
-                  >
-                    <input
-                      id="remember-me"
-                      name="rememberMe"
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={e => setRememberMe(e.target.checked)}
-                      disabled={loading || lockoutSeconds > 0}
-                      className="login-checkbox"
-                    />
-                    <span>Ingat selama 30 hari</span>
-                  </label>
-                ) : (
-                  <span className="text-xs text-on-surface-variant min-h-[44px] inline-flex items-center">
-                    Durasi sesi aktif: {configuredSessionHours} jam
-                  </span>
-                )}
-
+              {/* Forgot Password Row */}
+              <div className="flex items-center justify-end -my-1">
                 <Link
                   id="link-forgot-password"
                   href="/forgot-password"

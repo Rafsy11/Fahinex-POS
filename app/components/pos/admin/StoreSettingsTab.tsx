@@ -292,7 +292,6 @@ export default function StoreSettingsTab({
   const [splitPaymentEnabled, setSplitPaymentEnabled] = useState(settings.split_payment_enabled);
   const [transferPaymentEnabled, setTransferPaymentEnabled] = useState(settings.transfer_payment_enabled);
   const [sessionDurationHours, setSessionDurationHours] = useState<number>(settings.session_duration_hours);
-  const [rememberMeEnabled, setRememberMeEnabled] = useState<boolean>(settings.remember_me_enabled);
   const [shiftClosingTime, setShiftClosingTime] = useState<string>(settings.shift_closing_time ?? '');
   const [shiftEarlyCloseThresholdMinutes, setShiftEarlyCloseThresholdMinutes] = useState<string>(
     String(settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
@@ -649,7 +648,6 @@ export default function StoreSettingsTab({
     setSplitPaymentEnabled(settings.split_payment_enabled);
     setTransferPaymentEnabled(settings.transfer_payment_enabled);
     setSessionDurationHours(settings.session_duration_hours);
-    setRememberMeEnabled(settings.remember_me_enabled);
     setShiftClosingTime(settings.shift_closing_time ?? '');
     setShiftEarlyCloseThresholdMinutes(
       String(settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES)
@@ -1148,7 +1146,6 @@ export default function StoreSettingsTab({
         split_payment_enabled: splitPaymentEnabled,
         transfer_payment_enabled: transferPaymentEnabled,
         session_duration_hours: sessionDurationHours,
-        remember_me_enabled: rememberMeEnabled,
         shift_closing_time: shiftClosingTime.trim() ? shiftClosingTime.trim() : null,
         shift_early_close_threshold_minutes: parsedEarlyClose,
         shift_min_duration_minutes: parsedMinShiftDuration,
@@ -1220,7 +1217,6 @@ export default function StoreSettingsTab({
     splitPaymentEnabled !== settings.split_payment_enabled ||
     transferPaymentEnabled !== settings.transfer_payment_enabled ||
     sessionDurationHours !== settings.session_duration_hours ||
-    rememberMeEnabled !== settings.remember_me_enabled ||
     (shiftClosingTime.trim() || null) !== (settings.shift_closing_time ?? null) ||
     Number(shiftEarlyCloseThresholdMinutes || 0) !== (settings.shift_early_close_threshold_minutes ?? DEFAULT_SHIFT_EARLY_CLOSE_MINUTES) ||
     Number(shiftMinDurationMinutes || 0) !== (settings.shift_min_duration_minutes ?? 0) ||
@@ -2279,34 +2275,6 @@ export default function StoreSettingsTab({
                 </span>
               </div>
             </div>
-
-            <label
-              htmlFor="settings-remember-me-enabled"
-              className="flex items-center justify-between gap-4 p-3 rounded-lg bg-surface-dim border border-outline-variant cursor-pointer min-h-[44px]"
-            >
-              <span className="flex flex-col min-w-0">
-                <span className="text-xs font-semibold text-on-surface">
-                  Izinkan opsi &quot;Ingat selama 30 hari&quot; saat login
-                </span>
-                <span className="text-[0.6875rem] text-on-surface-variant mt-0.5">
-                  Nonaktifkan pada PC kasir bersama agar seluruh staf wajib login ulang sesuai batas jam sesi di atas.
-                </span>
-              </span>
-              <input
-                id="settings-remember-me-enabled"
-                name="remember_me_enabled"
-                type="checkbox"
-                role="switch"
-                aria-checked={rememberMeEnabled}
-                checked={rememberMeEnabled}
-                onChange={e => {
-                  setRememberMeEnabled(e.target.checked);
-                  setSavedNotice(false);
-                }}
-                disabled={saving}
-                className="fahinex-switch shrink-0"
-              />
-            </label>
 
             <div className="pt-3 border-t border-outline-variant flex flex-col gap-3">
               <span className="text-xs font-semibold text-on-surface">

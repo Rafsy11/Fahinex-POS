@@ -13,7 +13,6 @@ export const loginSchema = z.object({
   pin: z.string()
     .min(4, 'Password/PIN minimal 4 karakter')
     .max(64, 'Password/PIN maksimal 64 karakter'),
-  rememberMe: z.boolean().optional().default(false),
 });
 
 export const signupSchema = z.object({

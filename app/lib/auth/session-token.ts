@@ -7,28 +7,23 @@ export const MAX_SESSION_DURATION_HOURS = 72;
 export const DEFAULT_SESSION_DURATION_HOURS = 24;
 export const SECONDS_PER_HOUR = 60 * 60;
 export const SESSION_DURATION_DEFAULT_SEC = SECONDS_PER_HOUR * DEFAULT_SESSION_DURATION_HOURS;
-export const SESSION_DURATION_REMEMBER_SEC = SECONDS_PER_HOUR * 24 * 30;
 export const SIGNUP_TRIAL_DAYS = 14;
 
 /**
  * Resolves the effective login session lifetime in seconds based on the outlet's
- * security policy and the user's remember-me preference.
- * Clamps configured hours strictly to `[1, 72]` and ignores `rememberMe` when disabled.
+ * security policy. Clamps configured hours strictly to `[1, 72]` and always
+ * ignores legacy `rememberMe` / `rememberMeEnabled` flags so 30-day sessions cannot occur.
  *
- * @param opts - Outlet session policy and user remember-me choice.
+ * @param opts - Outlet session policy (legacy remember-me properties are accepted but ignored).
  * @returns Effective session duration in seconds.
  * @example
- * resolveLoginSessionDurationSec({ sessionDurationHours: 8, rememberMeEnabled: false, rememberMe: true }); // 28800
+ * resolveLoginSessionDurationSec({ sessionDurationHours: 8 }); // 28800
  */
 export function resolveLoginSessionDurationSec(opts: {
   sessionDurationHours?: number | null;
   rememberMeEnabled?: boolean | null;
   rememberMe?: boolean;
 }): number {
-  const allowRemember = opts.rememberMeEnabled !== false;
-  if (opts.rememberMe && allowRemember) {
-    return SESSION_DURATION_REMEMBER_SEC;
-  }
   const rawHours = Number(opts.sessionDurationHours);
   const clampedHours = Number.isFinite(rawHours)
     ? Math.min(MAX_SESSION_DURATION_HOURS, Math.max(MIN_SESSION_DURATION_HOURS, Math.round(rawHours)))

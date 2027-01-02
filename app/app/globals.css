@@ -1010,66 +1010,6 @@ input:is(:autofill, :-webkit-autofill):focus-visible {
   }
 }
 
-/* ── Modern Web Guidance: Accessible Custom Brand Checkbox ── */
-:root {
-  --login-icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'></polyline></svg>");
-}
-
-.login-checkbox {
-  --checkbox-size: 1rem;
-  --checkbox-icon-size: 0.68rem;
-
-  appearance: none;
-  display: inline-grid;
-  place-content: center;
-  flex-shrink: 0;
-  inline-size: var(--checkbox-size);
-  block-size: var(--checkbox-size);
-  min-block-size: var(--checkbox-size);
-  margin: 0;
-  border-radius: 4px;
-  border: 1.5px solid var(--outline);
-  background-color: transparent;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-
-.login-checkbox::before {
-  content: "";
-  inline-size: var(--checkbox-icon-size);
-  block-size: var(--checkbox-icon-size);
-  background-color: var(--on-primary);
-  mask: var(--login-icon-check) no-repeat center / contain;
-  scale: 0;
-
-  @media (prefers-reduced-motion: no-preference) {
-    transition: scale 140ms ease;
-  }
-
-  @media (forced-colors: active) {
-    background-color: CanvasText;
-  }
-}
-
-.login-checkbox:checked {
-  background-color: var(--primary);
-  border-color: var(--primary);
-}
-
-.login-checkbox:checked::before {
-  scale: 1;
-}
-
-.login-checkbox:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.login-checkbox:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
 /* ── Modern Web Guidance: 60/40 Asymmetric CSS Grid Login Shell & Adaptive Vector Panel ── */
 .login-split-shell {
   display: grid;
@@ -1215,10 +1155,6 @@ input:is(:autofill, :-webkit-autofill):focus-visible {
 }
 
 .auth-skeleton[aria-busy="true"] .auth-skeleton-hint {
-  --bar-width: 8.5rem;
-}
-
-.auth-skeleton[aria-busy="true"] .auth-skeleton-remember {
   --bar-width: 8.5rem;
 }
 
